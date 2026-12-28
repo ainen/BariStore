@@ -834,6 +834,21 @@ def action(app, r, web):
         if name == "source_add":
             # Read first: one that does not answer, or is no AltSource, is not added (M2, E9).
             return ok(app.add_source(_s(r, "url")))
+        if name in ("git_token_status", "git_token_save", "git_token_remove"):
+            # Credentials stay out of snapshots, task logs and HTTP replies.
+            from . import git_tokens
+            try:
+                if name == "git_token_save":
+                    git_tokens.save(_s(r, "provider"), _s(r, "token"))
+                elif name == "git_token_remove":
+                    git_tokens.remove(_s(r, "provider"))
+                return {"ok": True, **git_tokens.status()}
+            except (ValueError, RuntimeError) as e:
+                return {"ok": False, "message": str(e)}
+        if name == "git_link_app":
+            if app.busy():
+                return {"ok": False, "message": BUSY}
+            return ok(app.link_git_app(_s(r, "key"), _int(r, "version"), _s(r, "offer"), _s(r, "bundle_id")))
         if name == "source_remove":
             app.remove_source(_s(r, "url"))
             return ok("removed")

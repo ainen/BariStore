@@ -111,7 +111,7 @@ FIELDS = {"bundle_id": "", "original_id": "", "name": "", "version": "", "source
           "team": "", "expires": 0, "installed_at": 0, "icon_url": "", "ids": {}, "increased_memory": False,
           "kind": "", "cert_serial": "", "store_key": "", "origin": "", "channel": "", "custom_icon": "",
           "lc_cert": "", "jit_requests": [], "jit_read": False, "version_date": "", "ipa_version": "",
-          "ipa_build": "", "ipa_id": "", "profile_groups": {}, "modules": {}, "path": "", "watch_until": 0}
+          "ipa_build": "", "ipa_id": "", "git_sha256": "", "profile_groups": {}, "modules": {}, "path": "", "watch_until": 0}
 
 
 class Installed:

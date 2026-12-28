@@ -37,7 +37,9 @@ function shortText(a) {
 }
 /** Screenshots come shrunk from BariStore (full-size ones would fill the page's memory). */
 function shotUrl(u, size) { return "icon?s=" + size + "&u=" + encodeURIComponent(u); }
-function appMark(a) {
+const gitUpdate = (a, i) => a.versions[i]?.git && (S.updates || []).find((u) => u.offer === a.versions[i].offer);
+function appMark(a, i) {
+  if (gitUpdate(a, i)) return `<span class="get">${t("Update")}</span>`;
   return isInstalled(a) ? `<span class="good" role="img" aria-label="${t("Installed")}">${ic("check")}</span>` : chev();
 }
 /** The whole row opens the app's page. */
@@ -46,7 +48,7 @@ function lockup(a, { i = "", name = "", sub = "" } = {}) {
   return `<button class="lock" data-key="${esc(a.key)}" data-i="${i}"
     onclick="openApp(this.dataset.key, this.dataset.i)">${iconHtml(s)}
     <div class="grow"><div class="nm ell" dir="auto">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || shortText(s) || s.developer || "")}</div></div>
-    ${appMark(a)}</button>`;
+    ${appMark(a, i)}</button>`;
 }
 /** A list shows a batch at a time: the next one when its end comes near (scrolling). */
 const BATCH = 30;
@@ -496,6 +498,7 @@ function lcOnDevice() {
 function hasLiveContainer(app) { return !app?.versions?.some(v=>v.account) && !isLc(app?.bundle_id) && lcOnDevice(); }
 /** The install button: Update or Install again when the new build goes over an installed one. */
 function installLabel(app, version, opts) {
+  if (cur().kind === "app" && gitUpdate(app, cur().v)) return t("Update");
   if (hasLiveContainer(app)) return t("Install on device");
   const c = idChoice(app, opts);
   if (!c?.replace) return t("Install");
@@ -554,6 +557,19 @@ function versionFact(value, installed = "") {
     <span class="k">${t("Version")}${ic("right", "chev")}</span><span class="v" dir="ltr">${esc(value)}</span></button>`;
 }
 const factBox = (k, val) => `<div><div class="k">${k}</div><div class="v" dir="auto">${esc(val)}</div></div>`;
+function linkGitApp() {
+  const p = cur(), app = appOf(p.key);
+  if (!app?.versions[p.v]?.git) return;
+  const choices = (S.installed || []).filter((a) => !a.store_key && a.original_id);
+  if (!choices.length) return;
+  ask({ title: "Link Installed App",
+    html: `<div class="card">${choices.map((a, i) =>
+      `<button class="li tap" onclick="picked(${i})"><span class="grow" dir="auto">${esc(a.name)}</span><bdi>${esc(a.version)}</bdi></button>`).join("")}</div>`,
+    picks: choices.map((a) => async () => {
+      const r = await actShown("git_link_app", { key: p.key, version: p.v, offer: p.offer, bundle_id: a.bundle_id });
+      if (r.ok) poll();
+    }) });
+}
 VIEWS.app = (p) => {
   let a = appOf(p.key);
   if (!a) return navBar() + `<div class="empty" style="padding-top:20vh">${S.refreshing || C.rev == null || !mods.rev && String(p.key).startsWith("module:") ? t("Loading sources…") : t("This app is no longer in your sources.")}</div>`;
@@ -568,8 +584,10 @@ VIEWS.app = (p) => {
   return installBar(a, p, v?.version) + installHead(a, p, { title: v?.app_name || a.name, sub: a.developer || shortText(a), version: v?.version, lc: "installToLc()" })
     + (v?.warning ? `<div class="notice">${esc(tr(v.warning))}</div>` : "")
     + (tooOld(v?.min_os) ? `<div class="notice bad">${t("This version needs iOS {0}; this device has {1}.", esc(v.min_os), esc(S.ios))}</div>` : "")
-    + `<div class="facts">${versionFact(v.version || "—", installedOf(idChoice(a, p.opts)?.id)?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
+    + `<div class="facts">${versionFact(v.version || "—", (v.git ? (S.installed || []).find((e) => e.store_key === a.key) : installedOf(idChoice(a, p.opts)?.id))?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
       ${factBox(t("Extensions"), ext)}${factBox(a.module?t("Module"):t("Source"), v?.source || "")}</div>`
+    + (v.git && (S.installed || []).some((e) => !e.store_key && e.original_id) && !isInstalled(a)
+      ? `<div class="card"><button class="li tap" onclick="linkGitApp()"><span class="grow t center">${t("Link Installed App")}</span></button></div>` : "")
     + (a.versions.length > 1 ? versionPicker(a, p, v) : "")
     + (shots.length ? `<div class="shots">${shots.map((u, i) => `<button class="pic${shownPics.has(u) ? "" : " loading"}" aria-label="${t("Screenshots")}" onclick="openViewer(${i})">${pic(u, true)}</button>`).join("")}</div>` : "")
     + (desc ? `<div class="desc${p.more ? " open" : ""}"><p dir="auto">${esc(desc.slice(0, 20000))}</p>
@@ -594,7 +612,10 @@ function installOpts(app, p) {
            reuse_extensions: !!(o.reuse_extensions && extensionsToo(c, p)?.ok) };
 }
 function install() {
-  const p = cur(), a = pageApp(p), o = a && installOpts(a, p);
+  const p = cur(), a = pageApp(p);
+  const update = a && gitUpdate(a, p.v);
+  if (update) return actShown("update_app", { bundle_id: update.bundle_id, name: update.name, offer: update.offer });
+  const o = a && installOpts(a, p);
   if (!o) return;
   const { offer, v: version } = p;
   reviewInstall(a, o, async (signer) => {
@@ -637,7 +658,8 @@ function installToLc() {
   const { offer, v: version } = p;
   reviewShared(a, (more) => {
     const args = { key: a.key, version, offer, name: a.name, ...more };
-    if (more.processors) actWithPip("lc", "lc_install", args); else actShown("lc_install", args);
+    if (more.processors || a.versions[version]?.git) actWithPip("lc", "lc_install", args);
+    else actShown("lc_install", args);
   });
 }
 
@@ -649,6 +671,7 @@ VIEWS.addipa = (p) => pageHtml(t("Add IPA"), `<div class="card ics">${navRow("pi
       placeholder="https://example.org/app.ipa" value="${esc(p.url || "")}" oninput="cur().url = this.value"
       onkeydown="if(event.key==='Enter')fetchIpa(this.value)">
       <button class="get fill" onclick="fetchIpa($('#ipaurl').value)">${t("Download")}</button></div>
+    ${foot(t("Paste an IPA link or a public GitHub or GitLab repository URL."))}
     ${foot(t("BariStore downloads it and shows the app before anything is installed."))}`);
 /** The download is a task: its square shows how far it is and has Cancel; once done, the app's page opens. */
 async function fetchIpa(url) {
@@ -740,6 +763,8 @@ VIEWS.local = (p) => {
   return installBar(app, p, ipa.version) + installHead({ ...ipa, ...app }, p, { title: ipa.name, sub: ipa.bundle_id, version: ipa.version, lc: "installLocalToLc()" })
     + `<div class="facts">${versionFact(ipa.version || "—")}${factBox(t("Size"), Math.round(ipa.size / 1e6) + " MB")}
       ${factBox(t("Extensions"), info?.extensions ? String(info.extensions) : t("None"))}</div>`
+    + (ipa.git_source && !C.sources.some((s) => s.url === ipa.git_source)
+      ? `<div class="card"><button class="li tap" data-url="${esc(ipa.git_source)}" ${p.adding ? "disabled" : ""} onclick="addSource(this.dataset.url)"><span class="grow t center">${t("Add to Sources")}</span></button></div>` : "")
     + advanced(ipa, p);
 };
 function installLocal() {

@@ -314,6 +314,20 @@ A free Apple ID's profiles last 7 days. **Refresh all** (My Apps, `baristore ref
 
 ## Sources, updates and other apps
 
+BariStore can also read public GitHub and GitLab releases. Paste a project URL in **Options › Sources**
+to track it, or in **Add IPA › From a link** to choose a release asset without saving the source.
+A direct IPA link from either host offers **Add to Sources** before installation. Other links and
+AltStore sources keep their existing flows. Optional API tokens live in the device’s Keychain;
+they are sent only to the corresponding metadata API and are not included with IPA downloads.
+
+The catalog distinguishes variants by repository and IPA filename. When only a numeric release tag
+inside the filename changes, a unique match keeps its identity; platform and variant suffixes remain
+distinct. An installed copy records the IPA’s actual bundle ID. A manually installed copy can be
+linked explicitly from the variant’s page. BariStore checks that bundle ID on updates and verifies a
+published SHA-256 before opening the IPA; it asks before using a release without a checksum, and
+rejects an invalid or mismatched checksum. No updates start without a tap.
+
+
 - **Sources** are AltStore-format JSON files, beta tracks included. BariStore's own source (the `altsource`
   branch's `apps.json`, made again every hour by GitHub Actions from the projects' GitHub releases, so the store
   never asks GitHub's API) has LiveContainer and its copies, SideStore, AltStore, the apps without a source of

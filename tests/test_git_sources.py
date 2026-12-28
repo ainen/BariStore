@@ -1,0 +1,182 @@
+"""Public Git metadata, catalog association and integrity tests; no real IPA downloads."""
+
+import json
+import os
+import sys
+import unittest
+from threading import RLock
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import helpers  # noqa: E402
+from baristore import app, git_sources as git, git_tokens, install, store  # noqa: E402
+
+
+class Answer:
+    def __init__(self, doc=None, status=200, headers=None):
+        self.status, self.ok = status, status == 200
+        self.doc, self.headers = doc, headers or {}
+
+    def read(self, max_bytes):
+        return json.dumps(self.doc).encode()[:max_bytes]
+
+    def close(self):
+        pass
+
+
+class Client:
+    def __init__(self, answers):
+        self.answers, self.requests = answers, []
+
+    def get(self, url, **kw):
+        self.requests.append((url, kw))
+        return self.answers[url]
+
+
+GH = "https://api.github.com/repos/manic-emu/manicemu"
+REPO = git.repository("https://github.com/Manic-EMU/ManicEMU/releases/")
+GL = "https://gitlab.com/api/v4/projects/team%2Fmobile%2Fsample"
+GL_RELEASE = "https://gitlab.com/api/v4/projects/123/releases"
+DATE = "2026-11-01T00:00:00Z"
+
+
+def github_asset(tag, name=None, sha=None):
+    name = name or "ManicEMU.%s.SideloadJIT.ipa" % tag
+    return {"name": name, "browser_download_url": "https://github.com/Manic-EMU/ManicEMU/releases/download/%s/%s" % (tag, name),
+            "state": "uploaded", "size": 100, "digest": sha}
+
+
+def github_client(tag, assets, *, exact=False, private=False):
+    target = "/releases/tags/" + tag if exact else "/releases/latest"
+    return Client({GH + target: Answer({"tag_name": tag, "assets": assets, "published_at": DATE}),
+                   GH: Answer({"name": "ManicEMU", "description": "A game emulator", "private": private,
+                               "owner": {"login": "Manic-EMU", "avatar_url": "https://avatars.githubusercontent.com/u/1"}})})
+
+
+def gitlab_client(links):
+    return Client({GL: Answer({"id": 123, "path_with_namespace": "team/mobile/sample", "visibility": "public",
+                              "name": "Sample", "description": "An example app"}),
+                   GL_RELEASE + "?per_page=12": Answer([{"tag_name": "v1.2.0", "released_at": DATE,
+                                                          "assets": {"links": links}}])})
+
+
+class GitSources(unittest.TestCase):
+    def test_repository_urls_and_existing_altstore_sources(self):
+        self.assertEqual(REPO.url, "https://github.com/manic-emu/manicemu")
+        self.assertEqual(store.address(REPO.url), store.address("https://github.com/Manic-EMU/ManicEMU/releases"))
+        self.assertEqual(git.repository("https://gitlab.com/Team/Mobile/sample/-/releases").slug, "team/mobile/sample")
+        for url in ("https://github.com/p/r/raw/main/apps.json", "https://github.com/p/r?token=x",
+                    "https://github.com.evil.com/p/r", "https://u@github.com/p/r", "http://github.com/p/r",
+                    "https://gitlab.com/a/b/-/uploads/x.app", "https://gitlab.com/a/%2f/b",
+                    "https://github.com/a/%252e%252e", "https://github.com/a/b:443"):
+            self.assertIsNone(git.repository(url), url)
+
+    def test_github_versions_and_variant_keys(self):
+        old = github_asset("v2.0.2", sha="sha256:" + "a" * 64)
+        phone = github_asset("v2.1.0")
+        watch = github_asset("v2.1.0", "ManicEMU.v2.1.0.SideloadJIT.WithWatchOS.ipa")
+        tv = github_asset("v2.1.0", "ManicEMUTV.v2.1.0.SideloadJIT.ipa")
+        wrong = {**phone, "browser_download_url": phone["browser_download_url"].replace("Manic-EMU", "Somebody")}
+        old_doc = git.release(github_client("v2.0.2", [old], exact=True), REPO, "v2.0.2")
+        new_doc = git.release(github_client("v2.1.0", [wrong, phone, watch, tv]), REPO)
+        self.assertEqual(len(new_doc["apps"]), 3)
+        old_app, new_app = old_doc["apps"][0], new_doc["apps"][0]
+        self.assertEqual(old_app["key"], new_app["key"])
+        self.assertEqual(len({a["key"] for a in new_doc["apps"]}), 3)
+        self.assertEqual(old_app["versions"][0]["sha256"], "a" * 64)
+        self.assertEqual(new_app["description"], "A game emulator")
+        self.assertTrue(store.newer(new_app["versions"][0], "2.0.2"))
+
+    def test_ambiguous_and_malformed_variants_fail_safely(self):
+        old = git.release(github_client("v2.0.2", [github_asset("v2.0.2")]), REPO)
+        names = ["ManicEMU.v2.1.0.SideloadJIT.ipa", "ManicEMU.2.1.0.SideloadJIT.ipa"]
+        new = git.release(github_client("v2.1.0", [github_asset("v2.1.0", n, sha="broken") for n in names]), REPO)
+        self.assertNotIn(old["apps"][0]["key"], [a["key"] for a in new["apps"]])
+        v = new["apps"][0]["versions"][0]
+        self.assertEqual(v["sha256"], "invalid")
+        with self.assertRaisesRegex(RuntimeError, "invalid SHA-256"):
+            store.download(v, lambda *_: self.fail("download began"))
+        self.assertEqual(git.digest(None), "")
+        self.assertEqual(git.digest("SHA256:" + "A" * 64), "a" * 64)
+
+    def test_gitlab_project_and_package_scoping(self):
+        same = GL_RELEASE + "/../packages/generic/sample/v1.2.0/Sample.ipa"
+        bad = "https://gitlab.com/api/v4/projects/124/packages/generic/sample/v1.2.0/Bad.ipa"
+        good = GL + "/packages/generic/sample/v1.2.0/Sample.ipa"
+        alias = "https://gitlab.com/team/mobile/sample/-/releases/v1.2.0/downloads/Sample.ipa"
+        c = gitlab_client([{"url": good, "direct_asset_url": alias}, {"url": same}, {"url": bad},
+                          {"url": "https://example.org/app.ipa", "direct_asset_url": alias}])
+        repo = git.repository("https://gitlab.com/team/mobile/sample")
+        read = store.read_git(repo, c=c)
+        self.assertEqual(len(read["apps"]), 1)
+        self.assertEqual(read["apps"][0]["versions"][0]["url"], alias)
+        self.assertEqual(git.resolved_direct(c, good).repo, repo)
+        self.assertEqual(git.resolved_direct(c, alias).tag, "v1.2.0")
+        self.assertIsNone(git.direct_ipa("https://gitlab.com/team/mobile/sample/-/uploads/a/../Sample.ipa"))
+
+    def test_token_sends_only_to_fixed_metadata_origin(self):
+        token = "github_pat_" + "1" * 32
+        c = github_client("v2.0.2", [github_asset("v2.0.2")])
+        with patch.object(git_tokens, "read", return_value=token):
+            git.release(c, REPO)
+        self.assertTrue(c.requests)
+        for url, options in c.requests:
+            self.assertTrue(url.startswith("https://api.github.com/repos/"))
+            self.assertEqual(options["headers"]["Authorization"], "Bearer " + token)
+            self.assertEqual(options["redirects"], 0)
+        self.assertEqual(git_tokens.normalized("GitHub", token), token)
+        self.assertFalse(git_tokens.normalized("GitLab", token))
+
+    def test_private_github_project_is_not_listed(self):
+        with self.assertRaisesRegex(git.GitSourceError, "source could not be read"):
+            git.release(github_client("v2.0.2", [github_asset("v2.0.2")], private=True), REPO)
+
+    def test_direct_link_never_borrows_another_assets_digest(self):
+        old = github_asset("v2.0.2")
+        newer = github_asset("v2.0.2", "Other.ipa", "sha256:" + "1" * 64)
+        read = store.read_git(REPO, "v2.0.2", github_client("v2.0.2", [newer], exact=True))
+        c = object.__new__(app.App)
+        with patch.object(store, "client"), patch.object(store, "read_git", return_value=read):
+            identity = c.git_link(old["browser_download_url"])
+        self.assertEqual(identity["url"], old["browser_download_url"])
+        self.assertFalse(identity["sha256"])
+        self.assertFalse(identity["key"])
+
+    def test_manual_install_can_link_then_reject_a_different_bundle(self):
+        old = github_asset("v2.0.2")
+        latest = github_asset("v2.1.0")
+        old_doc = git.release(github_client("v2.0.2", [old]), REPO)
+        new_doc = git.release(github_client("v2.1.0", [latest]), REPO)
+        key = old_doc["apps"][0]["key"]
+        self.assertEqual(key, new_doc["apps"][0]["key"])
+        self.assertEqual(key, git.file_key(git.direct_ipa(old["browser_download_url"])))
+        e = install.Installed(original_id="org.test.emulator", ipa_id="org.test.emulator", bundle_id="org.test.signed",
+                              name="Test", version="2.0.2", ipa_version="2.0.2")
+        c = object.__new__(app.App)
+        c.lock, c.i, c.indexed = RLock(), {"catalog": new_doc["apps"], "sources": []}, None
+        v = new_doc["apps"][0]["versions"][0]
+        offer = store.offer_id(key, v)
+        with patch.object(install, "installed", return_value=[e]), patch.object(install, "save_installed") as save:
+            c.link_git_app(key, 0, offer, e.bundle_id)
+            save.assert_called_once()
+            self.assertEqual(c.updates([e])[0]["to"], "v2.1.0")
+            with self.assertRaisesRegex(app.TaskError, "IPA is another app"):
+                c.match_git_app(key, "org.somebody.else")
+            e.version = "v2.1.0"
+            self.assertEqual(c.updates([e]), [])
+            e.version = "2.1.0"
+            self.assertEqual(c.updates([e]), [])
+
+    def test_absent_checksum_requires_an_explicit_continue(self):
+        c = object.__new__(app.App)
+        c.ask = lambda *_: "Cancel"
+        with self.assertRaises(app.Cancelled):
+            c.check_git_digest({"git": "GitLab", "sha256": ""})
+        c.ask = lambda *_: "Continue"
+        c.check_git_digest({"git": "GitLab", "sha256": ""})
+        with self.assertRaisesRegex(app.TaskError, "invalid SHA-256"):
+            c.check_git_digest({"git": "GitHub", "sha256": "invalid"})
+
+
+if __name__ == "__main__":
+    unittest.main()

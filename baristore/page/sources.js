@@ -49,8 +49,9 @@ VIEWS.sources = (p) => pageHtml(t("Sources"), `
     <div class="duo"><button class="btn sec" onclick="push({kind:'srcimport'})">${ic("import")}<span>${t("Import")}</span></button>
       <button class="btn sec" onclick="exportSources()" ${C.sources.length ? "" : "disabled"}>${ic("share")}<span>${t("Export")}</span></button></div>
     ${lab(t("Add a source"))}<div class="card addsrc"><input class="field" id="srcurl" type="url" dir="ltr" autocapitalize="none" spellcheck="false"
-      placeholder="https://example.com/apps.json" ${p.adding ? "disabled" : ""} onkeydown="if(event.key==='Enter')addSource(this.value)">
+      placeholder="https://…" aria-label="${t("Add a source")}" ${p.adding ? "disabled" : ""} onkeydown="if(event.key==='Enter')addSource(this.value)">
       <button class="get fill${p.adding && p.adding === p.typed ? " loading" : ""}" ${p.adding ? "disabled" : ""} onclick="addSource($('#srcurl').value)">${p.adding && p.adding === p.typed ? "" : t("Add")}</button></div>
+    ${foot(t("Paste an AltStore source or a public GitHub or GitLab repository URL."))}
     <div id="srclist">${srcList(p)}</div>`);
 /** Sources › a source: its apps alone, each as this source gives it (its name, its version), a batch at a time. */
 function sourceApps(url) {
@@ -61,8 +62,12 @@ function sourceApps(url) {
 }
 function sourceRows(p) {
   const found = sourceApps(p.url).filter((x) => matches(x.a, p.q));
-  return found.length ? `<div class="card">${batched(found, p, ({ a, i, name }) => lockup(a, { i, name,
-      sub: [a.versions[i].version, asShown(a, i).developer].filter(Boolean).join(" · ") }))}</div>`
+  const rowFor = ({ a, i, name }) => {
+    const v = a.versions[i], installed = v.git && (S.installed || []).find((e) => e.store_key === a.key);
+    const sub = [v.version, installed ? t("Installed {0}", installed.version) : asShown(a, i).developer].filter(Boolean).join(" · ");
+    return lockup(a, { i, name, sub });
+  };
+  return found.length ? `<div class="card">${batched(found, p, rowFor)}</div>`
     : `<div class="empty">${S.refreshing ? t("Loading sources…") : p.q ? t("No apps match.") : t("No apps.")}</div>`;
 }
 async function moveSource(delta) {

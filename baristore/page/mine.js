@@ -76,9 +76,11 @@ function lcJit(id, name) { haptic(); act("jit", { bundle_id: id, name, lc: true 
 /** A newer version a source offers, sent through LiveContainer's own install. */
 function lcUpdate(b) {
   const { name, id, offer } = b.dataset;
-  const update = lcAppOf(id)?.update;
+  const app = lcAppOf(id), update = app?.update;
   if (!update || offer !== update.offer) return toast("This version is no longer offered.", true);
-  const send = ({ key, version, offer }) => actShown("lc_install", { key, version, offer, name });
+  const send = ({ key, version, offer, git }) => git
+    ? actWithPip("lc", "lc_git_update", { key, version, offer, folder: app.folder, bundle_id: id })
+    : actShown("lc_install", { key, version, offer, name });
   const list = update.choices;
   if (!list) return send(update);
   ask({ title: t("Choose a version"), message: name, picks: list.map((v) => () => send(v)),
@@ -90,6 +92,12 @@ function lcUpdate(b) {
  *  room for the version). */
 const lcUpdateBtn = (a, icon) => `<button class="get fill${icon ? " iconbtn" : ""}" data-id="${esc(a.bundle_id)}" data-offer="${esc(a.update.offer)}" data-name="${esc(a.name)}"
   ${icon ? `aria-label="${t("Update")}" onclick="event.stopPropagation();lcUpdate(this)">${ic("refresh")}` : `onclick="lcUpdate(this)">${t("Update")}`}</button>`;
+function unlinkGitLiveContainer() {
+  const app = lcAppOf(cur().id);
+  if (!app?.git_linked) return;
+  ask({ title: t("Remove link?"), message: t("The app stays in LiveContainer."), danger: true, ok: "Remove",
+    run: () => actShown("lc_git_unlink", { folder: app.folder, bundle_id: app.bundle_id }) });
+}
 // Links copied by the user are launch shortcuts, separate from the device scan.
 function addLcLink(label = "", url = "", error = "") {
   ask({ title: t("Add launch link"), message: error || t("In LiveContainer, hold the app and copy its launch URL."),
@@ -166,7 +174,9 @@ VIEWS.lcapp = (p) => {
       </div></div></div>
     ${a.update ? `${lab(t("Update"))}<div class="card"><div class="li"><div class="grow"><div class="b" style="color:var(--acc)">${ver(a.update.to)}</div>
       <div class="muted small">${t("Now {0}", ver(a.version || "?"))}</div></div>${lcUpdateBtn(a, false)}</div></div>
-      ${foot(t("LiveContainer downloads and installs it."))}` : ""}
+      ${a.update.git ? "" : foot(t("LiveContainer downloads and installs it."))}` : ""}
+    ${a.git_linked ? `${lab(t("Git Sources"))}<div class="card">
+      <button class="li tap danger" onclick="unlinkGitLiveContainer()"><span class="grow t center">${t("Remove")}</span></button></div>` : ""}
     ${lab("JIT")}<div class="card">${jitScriptRow("lc:" + a.bundle_id, auto)}</div>
     ${foot(t("Automatic: the script LiveContainer keeps for the app, else Universal, which answers what the app asks through LiveContainer."))}
     ${lab(t("Shortcut"))}<div class="card"><div class="li"><div class="cmd" style="flex:1;margin:0"><code>${esc(command)}</code>

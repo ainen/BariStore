@@ -327,6 +327,12 @@ linked explicitly from the variant’s page. BariStore checks that bundle ID on 
 published SHA-256 before opening the IPA; it asks before using a release without a checksum, and
 rejects an invalid or mismatched checksum. No updates start without a tap.
 
+For a copy inside LiveContainer, open the Git variant and choose **Link Installed App › In LiveContainer**.
+BariStore downloads the selected IPA to verify its bundle ID, without installing it. The link is specific
+to the LiveContainer installation, app folder, bundle ID, and Git variant. Newer releases then show
+under **My Apps › In LiveContainer**, where you can also remove the link without removing the app.
+Before handing over an update, BariStore rechecks the bundle ID, version, and the installed target.
+
 
 - **Sources** are AltStore-format JSON files, beta tracks included. BariStore's own source (the `altsource`
   branch's `apps.json`, made again every hour by GitHub Actions from the projects' GitHub releases, so the store

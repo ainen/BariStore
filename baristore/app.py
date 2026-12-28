@@ -3111,6 +3111,43 @@ class App:
         self.open_livecontainer("livecontainer://install?url=" + urllib.parse.quote(v["url"], safe=""))
         return "LiveContainer downloads and installs %s." % app["name"]
 
+    def lc_git_target(self, folder, bundle_id):
+        d = self.load_lc_apps()
+        matches = [a for a in d["apps"] if a["bundle_id"].casefold() == bundle_id.casefold()]
+        if len(matches) != 1 or matches[0]["folder"] != folder:
+            raise TaskError("Could not find a single matching copy in LiveContainer.")
+        return d, matches[0]
+
+    def lc_git_ipa(self, key, index, expected, folder, bundle_id, update=False):
+        _, v = self.selected(key, index, expected)
+        if not v.get("git"):
+            raise TaskError("This version is no longer offered.")
+        d, target = self.lc_git_target(folder, bundle_id)
+        before = lcapps.git_key(d, target)
+        if update and (before != key or not lcapps.newer(v["version"], target["version"])):
+            raise TaskError("This version is no longer offered.")
+        path = self.fetch(v)
+        self.step("Verifying the app")
+        install.fits(path, {})
+        info = bundle.peek(path)
+        if info.id.casefold() != target["bundle_id"].casefold():
+            raise TaskError("The IPA is another app: %s." % info.id)
+        self.selected(key, index, expected)
+        after, fresh = self.lc_git_target(folder, bundle_id)
+        if after["lc"] != d["lc"] or lcapps.git_key(after, fresh) != before:
+            raise TaskError("This version is no longer offered.")
+        if update:
+            if not lcapps.newer(info.version or info.build, fresh["version"]):
+                raise TaskError("This version is no longer offered.")
+            return self.lc_send(path)
+        lcapps.set_git_key(after, fresh, key)
+        return fresh["name"]
+
+    def lc_git_unlink(self, folder, bundle_id):
+        d, target = self.lc_git_target(folder, bundle_id)
+        lcapps.set_git_key(d, target, "")
+        return target["name"]
+
     def lc_id(self, s):
         """LiveContainer's identifier on the device (the first one: its copies
         share its apps)."""
@@ -3399,6 +3436,7 @@ class App:
         d = lcapps.save(lc, apps)
         with self.lock:
             self.i["lc_apps"] = d
+        return d
 
     def enable_jit(self, bundle_id, script=None):
         """JIT for an app BariStore installed: the developer disk image (once),

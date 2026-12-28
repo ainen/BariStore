@@ -1281,6 +1281,8 @@
  "Create token": "Crea token",
  "Git Sources": "Fonti Git",
  "Git token storage is unavailable.": "L’archiviazione dei token Git non è disponibile.",
+ "Could not find a single matching copy in LiveContainer.": "Non è stata trovata una sola copia corrispondente in LiveContainer.",
+ "BariStore downloads the IPA to verify it without installing anything.": "BariStore scaricherà l’IPA per verificarlo, senza installare nulla.",
  "Link Installed App": "Collega app installata",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "Incolla una fonte AltStore o l’URL di un repository pubblico GitHub o GitLab.",
  "Paste an IPA link or a public GitHub or GitLab repository URL.": "Incolla un link IPA o l’URL di un repository pubblico GitHub o GitLab.",

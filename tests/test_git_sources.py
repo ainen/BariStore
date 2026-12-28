@@ -2,14 +2,17 @@
 
 import json
 import os
+import plistlib
+import tempfile
+import zipfile
 import sys
 import unittest
 from threading import RLock
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
-from baristore import app, git_sources as git, git_tokens, install, store  # noqa: E402
+from baristore import app, git_sources as git, git_tokens, install, lcapps, store  # noqa: E402
 
 
 class Answer:
@@ -171,6 +174,75 @@ class GitSources(unittest.TestCase):
             self.assertEqual(c.updates([e]), [])
             e.version = "2.1.0"
             self.assertEqual(c.updates([e]), [])
+
+    def test_link_and_update_livecontainer_for_both_git_providers(self):
+        for provider in ("GitHub", "GitLab"):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as home, \
+                    patch.dict(os.environ, {"BARISTORE_HOME": home}):
+                host = provider.lower() + ".com"
+                repo = git.repository("https://" + host + "/team/reader")
+                key, other_key = git.app_key(repo, "phone"), git.app_key(repo, "another")
+                version = {"version": "v2.1.0", "source_url": repo.url, "git": provider, "channel": ""}
+                other = {**version, "version": "v3.0"}
+                catalog = [{"key": k, "bundle_id": "", "versions": [v]} for k, v in ((key, version), (other_key, other))]
+                target = {"folder": "Reader.app", "name": "Reader", "bundle_id": "com.example.reader", "version": "2.0.2"}
+                data = {"lc": "com.kdt.livecontainer", "apps": [target]}
+                args = (key, 0, store.offer_id(key, version), target["folder"], target["bundle_id"])
+                c = object.__new__(app.App)
+                c.lock, c.i = RLock(), {"catalog": catalog}
+                c.step, c.load_lc_apps, c.lc_send = Mock(), Mock(return_value=data), Mock(return_value="sent")
+
+                def fixture(identifier, number="2.1.0", platform="iPhoneOS"):
+                    path = os.path.join(home, "fixture.ipa")
+                    with zipfile.ZipFile(path, "w") as z:
+                        z.writestr("Payload/Reader.app/Info.plist", plistlib.dumps({
+                            "CFBundleIdentifier": identifier, "CFBundleExecutable": "Reader",
+                            "CFBundleDisplayName": "Reader", "CFBundleShortVersionString": number,
+                            "CFBundleSupportedPlatforms": [platform],
+                        }))
+                        z.writestr("Payload/Reader.app/Reader", b"test fixture")
+                    return path
+
+                self.assertIsNone(lcapps.with_updates(data, catalog)["apps"][0]["update"])
+                c.fetch = Mock(return_value=fixture("com.example.other"))
+                with self.assertRaisesRegex(app.TaskError, "another app"):
+                    c.lc_git_ipa(*args)
+                c.lc_send.assert_not_called()
+                self.assertFalse(lcapps.git_key(data, target))
+                c.fetch.return_value = fixture(target["bundle_id"], platform="AppleTVOS")
+                with self.assertRaisesRegex(install.InstallError, "Apple TV"):
+                    c.lc_git_ipa(*args)
+                c.fetch.return_value = fixture(target["bundle_id"])
+                self.assertEqual(c.lc_git_ipa(*args), "Reader")
+                c.lc_send.assert_not_called()
+                update = lcapps.with_updates(data, catalog)["apps"][0]["update"]
+                self.assertEqual((update["key"], update["to"], update["offer"]), (key, "v2.1.0", args[2]))
+                self.assertIsNone(lcapps.with_updates({**data, "lc": "com.kdt.livecontainer2"}, catalog)["apps"][0]["update"])
+
+                c.fetch.return_value = fixture("com.example.other")
+                with self.assertRaisesRegex(app.TaskError, "another app"):
+                    c.lc_git_ipa(*args, update=True)
+                c.fetch.return_value = fixture(target["bundle_id"], "2.0.2")
+                with self.assertRaisesRegex(app.TaskError, "no longer offered"):
+                    c.lc_git_ipa(*args, update=True)
+                c.fetch.return_value = fixture(target["bundle_id"])
+                c.load_lc_apps.side_effect = [data, {**data, "lc": "com.kdt.livecontainer2"}]
+                with self.assertRaisesRegex(app.TaskError, "no longer offered"):
+                    c.lc_git_ipa(*args, update=True)
+                c.lc_send.assert_not_called()
+                c.load_lc_apps.side_effect = None
+                duplicate = {**target, "folder": "Second.app"}
+                c.load_lc_apps.return_value = {**data, "apps": [target, duplicate]}
+                self.assertIsNone(lcapps.with_updates(c.load_lc_apps.return_value, catalog)["apps"][0]["update"])
+                with self.assertRaisesRegex(app.TaskError, "single matching copy"):
+                    c.lc_git_ipa(*args, update=True)
+                c.load_lc_apps.return_value = data
+                self.assertEqual(c.lc_git_ipa(*args, update=True), "sent")
+                c.lc_send.assert_called_once_with(c.fetch.return_value)
+                target["version"] = "2.1.0"
+                self.assertIsNone(lcapps.with_updates(data, catalog)["apps"][0]["update"])
+                c.lc_git_unlink(target["folder"], target["bundle_id"])
+                self.assertFalse(lcapps.git_key(data, target))
 
     def test_absent_checksum_requires_an_explicit_continue(self):
         c = object.__new__(app.App)

@@ -1197,6 +1197,8 @@
  "Create token": "トークンを作成",
  "Git Sources": "Gitソース",
  "Git token storage is unavailable.": "Gitトークンを保存できません。",
+ "Could not find a single matching copy in LiveContainer.": "LiveContainer 内で一致するコピーを一つに特定できませんでした。",
+ "BariStore downloads the IPA to verify it without installing anything.": "BariStore は検証のために IPA をダウンロードします。インストールは行いません。",
  "Link Installed App": "インストール済みアプリを関連付ける",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "AltStoreソースまたは公開GitHub・GitLabリポジトリのURLを貼り付けてください。",
  "Paste an IPA link or a public GitHub or GitLab repository URL.": "IPAリンクまたは公開GitHub・GitLabリポジトリのURLを貼り付けてください。",

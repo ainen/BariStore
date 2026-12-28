@@ -1260,6 +1260,8 @@
  "Create token": "Maak token aan",
  "Git Sources": "Git-bronnen",
  "Git token storage is unavailable.": "Git-tokenopslag is niet beschikbaar.",
+ "Could not find a single matching copy in LiveContainer.": "Er kon geen unieke overeenkomende kopie in LiveContainer worden gevonden.",
+ "BariStore downloads the IPA to verify it without installing anything.": "BariStore downloadt de IPA ter verificatie en installeert niets.",
  "Link Installed App": "Koppel geïnstalleerde app",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "Plak een AltStore-bron of de URL van een openbare GitHub- of GitLab-repository.",
  "Paste an IPA link or a public GitHub or GitLab repository URL.": "Plak een IPA-link of de URL van een openbare GitHub- of GitLab-repository.",

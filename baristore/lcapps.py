@@ -366,29 +366,71 @@ def newer(a, b):
     return store.newer({"version": a}, b)
 
 
+_git_lock = threading.Lock()
+
+
+def _git_bindings():
+    d = state.read_json(state.path("lc-git-sources.json"))
+    return d if isinstance(d, dict) else {}
+
+
+def _git_target(d, app):
+    # Scope links to the discovered LiveContainer copy and its actual app.
+    return json.dumps([d["lc"], app["folder"], app["bundle_id"].casefold()])
+
+
+def git_key(d, app):
+    return _git_bindings().get(_git_target(d, app), "")
+
+
+def set_git_key(d, app, key):
+    with _git_lock:
+        values = dict(_git_bindings())
+        target = _git_target(d, app)
+        if key:
+            values[target] = key
+        else:
+            values.pop(target, None)
+        state.write_private(state.path("lc-git-sources.json"), json.dumps(values))
+
+
 def with_updates(d, catalog):
     """The saved apps for the page, each with the newest stable version a
     source offers when it is newer than LiveContainer's ("update": {key,
     version (its index), to})."""
     if not d:
         return None
-    by_id = {}
+    by_id, by_key, counts = {}, {}, {}
     for c in catalog:
-        by_id.setdefault(str(c.get("bundle_id", "")).lower(), []).append(c)
+        by_id.setdefault(str(c.get("bundle_id", "")).casefold(), []).append(c)
+        by_key[c["key"]] = c
+    for a in d["apps"]:
+        bid = a["bundle_id"].casefold()
+        counts[bid] = counts.get(bid, 0) + 1
+    bindings = _git_bindings() if d.get("lc") else {}
     apps = []
     for a in d["apps"]:
         a = dict(a)
+        bid = a["bundle_id"].casefold()
+        linked = bindings.get(_git_target(d, a)) if bindings else None
+        choices_from = [by_key[linked]] if linked in by_key and counts[bid] == 1 else []
+        if linked:
+            a["git_linked"] = True
+        else:
+            choices_from = by_id.get(bid, ())
         best, choices = None, {}
-        for c in by_id.get(a["bundle_id"].lower(), ()):
+        for c in choices_from:
             for n, v in enumerate(c.get("versions", [])):
-                if v.get("channel", "") not in ("", "stable"):
+                if bool(v.get("git")) != bool(linked) or v.get("channel", "") not in ("", "stable"):
                     continue
                 name = v.get("app_name") or c.get("name", "")
                 group = (name, v.get("source_url", ""), c["key"])
                 if group in choices and not newer(v.get("version"), choices[group]["to"]):
                     continue
                 option = {"key": c["key"], "version": n, "to": v["version"]}
-                if v.get("offer"):
+                if linked:
+                    option.update(git=True, offer=store.offer_id(c["key"], v))
+                elif v.get("offer"):
                     option["offer"] = v["offer"]
                 eligible = newer(v.get("version"), a["version"])
                 choices[group] = dict(option, name=name, source=v.get("source", ""), eligible=eligible)

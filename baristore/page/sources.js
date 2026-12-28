@@ -61,12 +61,12 @@ function sourceApps(url) {
   }).sort((x, y) => x.name.localeCompare(y.name));
 }
 function sourceRows(p) {
-  const found = sourceApps(p.url).filter((x) => matches(x.a, p.q));
+  const found = groupGitRows(sourceApps(p.url).filter((x) => matches(x.a, p.q)), ({ a, i }) => a.versions[i]);
   const rowFor = ({ a, i, name }) => {
     const v = a.versions[i], installed = v.git && (S.installed || []).find((e) => e.store_key === a.key);
     const app = asShown(a, i);
-    const variant = gitVariant(a, v);
-    const sub = [variant || v.version, installed ? t("Installed {0}", installed.version) : (variant ? "" : app.developer)].filter(Boolean).join(" · ");
+    const sub = gitOffers(gitGroup(v)).length > 1 ? shortText(app)
+      : [v.version, installed ? t("Installed {0}", installed.version) : app.developer].filter(Boolean).join(" · ");
     return lockup(a, { i, name, sub });
   };
   return found.length ? `<div class="card">${batched(found, p, rowFor)}</div>`
@@ -84,7 +84,7 @@ async function moveSource(delta) {
 VIEWS.source = (p) => {
   const s = C.sources.find((x) => x.url === p.url);
   if (!s) return pageHtml(t("Sources"), `<div class="empty">${t("This source is no longer in your list.")}</div>`);
-  const count = sourceApps(p.url).length;
+  const count = groupGitRows(sourceApps(p.url), ({ a, i }) => a.versions[i]).length;
   const turn = `<button class="li tap" data-url="${esc(s.url)}" onclick="${s.off ? "srcOn" : "srcOff"}(this.dataset.url)"><span class="grow t center">${s.off ? t("Enable") : t("Disable")}</span></button>`;
   const active = C.sources.filter((x) => !x.off), i = active.indexOf(s);
   return pageHtml(s.name, `<div class="foot address" dir="ltr">${esc(s.url)}</div>

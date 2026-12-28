@@ -26,8 +26,49 @@ function asShown(a, i) {
   for (const [k, x] of Object.entries(said)) if (Array.isArray(x) ? x.length : x) out[k] = x;
   return out;
 }
-// Old cached Git entries used the filename as the title when there were variants.
-const gitVariant = (a, v) => v?.git && (v.multiple_assets ?? (a.name !== v.source)) ? v.asset_name : "";
+// Catalog entries and install receipts remain per IPA; only browsing groups them.
+const gitGroup = (v) => v?.git && v.source_url ? v.source_url : "";
+let gitGroupCache;
+function gitOffers(url) {
+  if (!gitGroupCache || gitGroupCache.apps !== C.apps) {
+    const sources = new Map();
+    for (const a of C.apps) for (const [i, v] of a.versions.entries()) {
+      const key = gitGroup(v);
+      if (!key) continue;
+      if (!sources.has(key)) sources.set(key, []);
+      sources.get(key).push({ a, i });
+    }
+    gitGroupCache = { apps: C.apps, sources };
+  }
+  return gitGroupCache.sources.get(url) || [];
+}
+function groupGitRows(list, version = (a) => a.versions[defaultVersion(a)]) {
+  const seen = new Set();
+  return list.filter((row) => {
+    const key = gitGroup(version(row));
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function openStoreRow(key, i, group) {
+  if (group) push({ kind: "git_variants", url: group });
+  else openApp(key, i);
+}
+VIEWS.git_variants = (p) => {
+  const choices = gitOffers(p.url);
+  if (!choices.length) return pageHtml(t("Choose an IPA"), `<div class="empty">${t("No apps.")}</div>`);
+  const { a, i } = choices[0], app = asShown(a, i), desc = shortText(app);
+  const rows = choices.slice().sort((x, y) => Number(!!gitUpdate(y.a, y.i)) - Number(!!gitUpdate(x.a, x.i)))
+    .map(({ a, i }) => {
+      const v = a.versions[i], installed = (S.installed || []).find((e) => e.store_key === a.key);
+      return lockup(a, { i, exact: true, name: v.asset_name || asShown(a, i).name,
+        sub: [v.version, installed ? t("Installed {0}", installed.version) : ""].filter(Boolean).join(" · ") });
+    }).join("");
+  return pageHtml(app.name, (desc ? `<p class="foot" dir="auto">${esc(desc)}</p>` : "")
+    + lab(t("Choose an IPA") + " · " + choices.length) + `<div class="card git-variants">${rows}</div>`);
+};
 const byShownName = (a, b) => asShown(a).name.localeCompare(asShown(b).name);
 /** BariStore's installs of a store app: from its own catalog entry, or added by hand with its identifier. */
 function copyOf(i, a) { if(a.module)return !!a.bundle_id && (i.ipa_id||i.original_id)===a.bundle_id; return i.store_key ? i.store_key === a.key : i.original_id === a.bundle_id; }
@@ -47,14 +88,17 @@ function appMark(a, i) {
   return isInstalled(a) ? `<span class="good" role="img" aria-label="${t("Installed")}">${ic("check")}</span>` : chev();
 }
 /** The whole row opens the app's page. */
-function lockup(a, { i = "", name = "", sub = "" } = {}) {
+function lockup(a, { i = "", name = "", sub = "", exact = false } = {}) {
   const n = i === "" ? defaultVersion(a) : +i;
-  const s = asShown(a, n), v = a.versions[n];
-  const variant = gitVariant(a, v);
-  return `<button class="lock" data-key="${esc(a.key)}" data-i="${i}"
-    onclick="openApp(this.dataset.key, this.dataset.i)">${iconHtml(s)}
-    <div class="grow"><div class="nm ell" dir="auto">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || variant || shortText(s) || s.developer || "")}</div></div>
-    ${appMark(a, i)}</button>`;
+  const s = asShown(a, n), v = a.versions[n], candidate = !exact && gitGroup(v);
+  const offers = candidate ? gitOffers(candidate) : [];
+  const group = offers.length > 1 ? candidate : "";
+  const mark = group ? (offers.some(({ a, i }) => gitUpdate(a, i))
+    ? `<span class="get">${t("Update")}</span>` : chev()) : appMark(a, n);
+  return `<button class="lock" data-key="${esc(group || a.key)}" data-app="${esc(a.key)}" data-i="${i}" data-group="${esc(group)}"
+    onclick="openStoreRow(this.dataset.app, this.dataset.i, this.dataset.group)">${iconHtml(s)}
+    <div class="grow"><div class="nm ${exact ? "address" : "ell"}" dir="${exact ? "ltr" : "auto"}">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || shortText(s) || s.developer || "")}</div></div>
+    ${mark}</button>`;
 }
 /** A list shows a batch at a time: the next one when its end comes near (scrolling). */
 const BATCH = 30;
@@ -83,7 +127,7 @@ function tintOf(a) {
 const notInstalled = () => catalogApps().filter((a) => !isInstalled(a));
 const newest = (a) => a.versions.reduce((d, v) => String(v.date || "") > d ? String(v.date || "") : d, "");
 VIEWS.home_featured = () => {
-  const apps = notInstalled();
+  const apps = groupGitRows(notInstalled());
   const hero = apps.filter((a) => a.recommended);
   // News is here (owner, 1.4.0-alpha.2: off the tab bar), with a dot while some is not seen yet.
   const head = `<div class="large"><h1>${t("Featured")}</h1>
@@ -117,7 +161,7 @@ VIEWS.home_featured = () => {
   // The errors of the fetch that ended, not while a new one runs; no source's address found: one warning (issue 60).
   const errors = S.refreshing ? [] : C.sources.filter((s) => s.error);
   return head + carousel + shelves
-    + `<div class="card ics" style="margin-top:26px">${navRow("push({kind:'category',cat:'all'})", sq("grid", COLOURS.brand), t("All apps"), catalogApps().length)}</div>
+    + `<div class="card ics" style="margin-top:26px">${navRow("push({kind:'category',cat:'all'})", sq("grid", COLOURS.brand), t("All apps"), groupGitRows(catalogApps()).length)}</div>
     ${S.refreshing ? foot(t("updating…")) : ""}
     ${errors.length ? `<div class="notice">${offlineNow() ? offlineText() : errors.map((s) => `${esc(s.name)}: ${esc(tr(s.error))}`).join("<br>")}</div>` : ""}`;
 };
@@ -147,7 +191,7 @@ function setStatusFilter(filter) {
 }
 const filteredApps = (p) => p.filter ? catalogApps().filter((a) => isInstalled(a) === (p.filter === 2)) : catalogApps();
 VIEWS.category = (p) => {
-  const list = filteredApps(p).filter((a) => p.cat === "all" || categoryOf(a) === p.cat).sort(byShownName);
+  const list = groupGitRows(filteredApps(p).filter((a) => p.cat === "all" || categoryOf(a) === p.cat)).sort(byShownName);
   return pageHtml(categoryName(p.cat), `${statusFilter(p)}<div class="foot" style="padding-top:0">${plural(list.length, "app")}</div>
     <div class="card" style="margin-top:12px">${list.length ? batched(list, p, (a) => lockup(a)) : `<div class="empty">${t("No apps.")}</div>`}</div>`);
 };
@@ -156,7 +200,7 @@ OPEN.search = (p) => { p.q = p.q || ""; if (booted) setTimeout(() => { if (cur()
 function searchResults(p) {
   const q = (p.q || "").trim();
   if (!q) return `<div class="empty">${t("Search by name, developer or identifier.")}</div>`;
-  const list = filteredApps(p).filter((a) => matches(a, q)).sort(byShownName);
+  const list = groupGitRows(filteredApps(p).filter((a) => matches(a, q))).sort(byShownName);
   return statusFilter(p) + (list.length ? `<div class="card">${batched(list, p, (a) => lockup(a))}</div>` : `<div class="empty">${t("No apps match.")}<div class="btns"><button class="btn sec" onclick="push({kind:'sources'})">${t("Add a source")}</button></div></div>`);
 }
 VIEWS.search = (p) => navBar() + `<h1 class="ptitle">${t("Search")}</h1>

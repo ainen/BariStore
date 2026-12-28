@@ -1305,8 +1305,6 @@
  "Git Sources": "مصادر Git",
  "Git token storage is unavailable.": "تخزين رموز وصول Git غير متاح.",
  "Could not find a single matching copy in LiveContainer.": "تعذّر تحديد نسخة واحدة مطابقة في LiveContainer.",
- "BariStore downloads the IPA to verify it without installing anything.": "سينزّل BariStore ملف IPA للتحقق منه فقط، دون تثبيت أي شيء.",
- "Link Installed App": "ربط تطبيق مثبّت",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "ألصق مصدر AltStore أو رابط مستودع عام على GitHub أو GitLab.",
  "Paste an IPA link or a public GitHub or GitLab repository URL.": "ألصق رابط IPA أو رابط مستودع عام على GitHub أو GitLab.",
  "Remove token?": "إزالة رمز الوصول؟",

@@ -1198,8 +1198,6 @@
  "Git Sources": "Git 来源",
  "Git token storage is unavailable.": "无法存储 Git 令牌。",
  "Could not find a single matching copy in LiveContainer.": "无法在 LiveContainer 中找到唯一匹配的副本。",
- "BariStore downloads the IPA to verify it without installing anything.": "BariStore 将下载 IPA 以进行验证，不会安装任何内容。",
- "Link Installed App": "关联已安装的应用",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "粘贴 AltStore 来源或公开的 GitHub 或 GitLab 仓库网址。",
  "Paste an IPA link or a public GitHub or GitLab repository URL.": "粘贴 IPA 链接或公开的 GitHub 或 GitLab 仓库网址。",
  "Remove token?": "移除令牌？",

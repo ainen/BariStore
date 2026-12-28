@@ -150,38 +150,28 @@ class GitSources(unittest.TestCase):
         self.assertFalse(identity["sha256"])
         self.assertFalse(identity["key"])
 
-    def test_manual_install_can_link_then_reject_a_different_bundle(self):
+    def test_receipt_tracks_the_exact_variant_and_rejects_a_different_bundle(self):
         old = github_asset("v2.0.2")
         latest = github_asset("v2.1.0")
-        old_doc = git.release(github_client("v2.0.2", [old]), REPO)
         new_doc = git.release(github_client("v2.1.0", [latest]), REPO)
-        key = old_doc["apps"][0]["key"]
+        key = git.file_key(git.direct_ipa(old["browser_download_url"]))
         self.assertEqual(key, new_doc["apps"][0]["key"])
-        self.assertEqual(key, git.file_key(git.direct_ipa(old["browser_download_url"])))
         e = install.Installed(original_id="org.test.emulator", ipa_id="org.test.emulator", bundle_id="org.test.signed",
-                              name="Test", version="2.0.2", ipa_version="2.0.2")
+                              name="Test", version="2.0.2", store_key=key, origin=REPO.url)
         c = object.__new__(app.App)
         c.lock, c.i, c.indexed = RLock(), {"catalog": new_doc["apps"], "sources": []}, None
-        v = new_doc["apps"][0]["versions"][0]
-        offer = store.offer_id(key, v)
-        with patch.object(install, "installed", return_value=[e]), patch.object(install, "save_installed") as save:
-            c.link_git_app(key, 0, offer, e.bundle_id)
-            save.assert_called_once()
+        with patch.object(install, "installed", return_value=[e]):
             self.assertEqual(c.updates([e])[0]["to"], "v2.1.0")
             with self.assertRaisesRegex(app.TaskError, "IPA is another app"):
                 c.match_git_app(key, "org.somebody.else")
-            e.version = "v2.1.0"
-            self.assertEqual(c.updates([e]), [])
-            e.version = "2.1.0"
-            self.assertEqual(c.updates([e]), [])
 
-    def test_link_and_update_livecontainer_for_both_git_providers(self):
+    def test_automatic_livecontainer_update_for_both_git_providers(self):
         for provider in ("GitHub", "GitLab"):
             with self.subTest(provider=provider), tempfile.TemporaryDirectory() as home, \
                     patch.dict(os.environ, {"BARISTORE_HOME": home}):
                 host = provider.lower() + ".com"
                 repo = git.repository("https://" + host + "/team/reader")
-                key, other_key = git.app_key(repo, "phone"), git.app_key(repo, "another")
+                key, other_key = git.app_key(repo, "Reader.{version}.ipa"), git.app_key(repo, "another")
                 version = {"version": "v2.1.0", "source_url": repo.url, "git": provider, "channel": ""}
                 other = {**version, "version": "v3.0"}
                 catalog = [{"key": k, "bundle_id": "", "versions": [v]} for k, v in ((key, version), (other_key, other))]
@@ -204,45 +194,45 @@ class GitSources(unittest.TestCase):
                     return path
 
                 self.assertIsNone(lcapps.with_updates(data, catalog)["apps"][0]["update"])
-                c.fetch = Mock(return_value=fixture("com.example.other"))
-                with self.assertRaisesRegex(app.TaskError, "another app"):
-                    c.lc_git_ipa(*args)
-                c.lc_send.assert_not_called()
-                self.assertFalse(lcapps.git_key(data, target))
-                c.fetch.return_value = fixture(target["bundle_id"], platform="AppleTVOS")
-                with self.assertRaisesRegex(install.InstallError, "Apple TV"):
-                    c.lc_git_ipa(*args)
-                c.fetch.return_value = fixture(target["bundle_id"])
-                self.assertEqual(c.lc_git_ipa(*args), "Reader")
-                c.lc_send.assert_not_called()
+                receipt = {"bundleIdentifier": target["bundle_id"], "installedVersion": target["version"],
+                           "selection": {"repository": repo.url, "asset": "Reader.v2.0.2.ipa", "tag": "v2.0.2"}}
+                self.assertEqual(lcapps.confirmed_git_keys(data["lc"], data["apps"], {"fixture": receipt}),
+                                 {target["folder"]: key})
+                self.assertEqual(lcapps.confirmed_git_keys(data["lc"], data["apps"],
+                                 {"fixture": {**receipt, "installedVersion": "2.0.1"}}), {})
+                from baristore.sign import bundle
+                c.fetch = Mock(return_value=fixture(target["bundle_id"]))
+                lcapps.remember_git_handoff(data["lc"], bundle.peek(fixture(target["bundle_id"], "2.0.2")), key)
+                lcapps.remember_git_handoff(data["lc"], bundle.peek(fixture(target["bundle_id"])), other_key)
+                data["git_keys"] = lcapps.confirmed_git_keys(data["lc"], data["apps"], {})
+                self.assertEqual(data["git_keys"], {target["folder"]: key})
+                c.lc_git_send = Mock(return_value="sent")
                 update = lcapps.with_updates(data, catalog)["apps"][0]["update"]
                 self.assertEqual((update["key"], update["to"], update["offer"]), (key, "v2.1.0", args[2]))
-                self.assertIsNone(lcapps.with_updates({**data, "lc": "com.kdt.livecontainer2"}, catalog)["apps"][0]["update"])
+                self.assertEqual(lcapps.confirmed_git_keys("com.kdt.livecontainer2", data["apps"], {}), {})
 
                 c.fetch.return_value = fixture("com.example.other")
                 with self.assertRaisesRegex(app.TaskError, "another app"):
-                    c.lc_git_ipa(*args, update=True)
+                    c.lc_git_update(*args)
                 c.fetch.return_value = fixture(target["bundle_id"], "2.0.2")
                 with self.assertRaisesRegex(app.TaskError, "no longer offered"):
-                    c.lc_git_ipa(*args, update=True)
+                    c.lc_git_update(*args)
                 c.fetch.return_value = fixture(target["bundle_id"])
                 c.load_lc_apps.side_effect = [data, {**data, "lc": "com.kdt.livecontainer2"}]
                 with self.assertRaisesRegex(app.TaskError, "no longer offered"):
-                    c.lc_git_ipa(*args, update=True)
-                c.lc_send.assert_not_called()
+                    c.lc_git_update(*args)
+                c.lc_git_send.assert_not_called()
                 c.load_lc_apps.side_effect = None
                 duplicate = {**target, "folder": "Second.app"}
                 c.load_lc_apps.return_value = {**data, "apps": [target, duplicate]}
                 self.assertIsNone(lcapps.with_updates(c.load_lc_apps.return_value, catalog)["apps"][0]["update"])
                 with self.assertRaisesRegex(app.TaskError, "single matching copy"):
-                    c.lc_git_ipa(*args, update=True)
+                    c.lc_git_update(*args)
                 c.load_lc_apps.return_value = data
-                self.assertEqual(c.lc_git_ipa(*args, update=True), "sent")
-                c.lc_send.assert_called_once_with(c.fetch.return_value)
+                self.assertEqual(c.lc_git_update(*args), "sent")
+                c.lc_git_send.assert_called_once_with(c.fetch.return_value, key, host=data["lc"])
                 target["version"] = "2.1.0"
                 self.assertIsNone(lcapps.with_updates(data, catalog)["apps"][0]["update"])
-                c.lc_git_unlink(target["folder"], target["bundle_id"])
-                self.assertFalse(lcapps.git_key(data, target))
 
     def test_absent_checksum_requires_an_explicit_continue(self):
         c = object.__new__(app.App)

@@ -672,7 +672,7 @@ QUIET = frozenset((
     "ipa_info", "check_self_update", "check_updates", "lc_apps", "certificates", "kept_certificates",
     "catalog_refresh", "copy", "dismiss", "wait_check", "link_done", "open_link", "open_shortcuts", "clashmi_profile",
     "pair", "import_pairing", "login", "reauthenticate", "sources_import", "install", "install_local", "ipa_fetch", "lc_install", "lc_install_local",
-    "lc_git_link", "lc_git_update", "lc_git_unlink", "sign_again", "refresh", "refresh_all", "refresh_module", "delete", "jit", "add_home", "update_app", "update_all", "update", "place_pairing",
+    "lc_git_update", "sign_again", "refresh", "refresh_all", "refresh_module", "delete", "jit", "add_home", "update_app", "update_all", "update", "place_pairing",
     "revoke_certificate", "export_certificate", "import_certificate", "lc_certificate"))
 BUSY = "BariStore is busy with another task: try again once it ends."
 
@@ -845,18 +845,9 @@ def action(app, r, web):
                 return {"ok": True, **git_tokens.status()}
             except (ValueError, RuntimeError) as e:
                 return {"ok": False, "message": str(e)}
-        if name == "git_link_app":
-            if app.busy():
-                return {"ok": False, "message": BUSY}
-            return ok(app.link_git_app(_s(r, "key"), _int(r, "version"), _s(r, "offer"), _s(r, "bundle_id")))
-        if name in ("lc_git_link", "lc_git_update"):
-            target = (_s(r, "folder"), _s(r, "bundle_id"))
-            args = (_s(r, "key"), _int(r, "version"), _s(r, "offer"), *target)
-            return started("Update" if name == "lc_git_update" else "Link Installed App",
-                           lambda a: a.lc_git_ipa(*args, update=name == "lc_git_update"), renew=False)
-        if name == "lc_git_unlink":
-            target = (_s(r, "folder"), _s(r, "bundle_id"))
-            return started("Remove link", lambda a: a.lc_git_unlink(*target), renew=False)
+        if name == "lc_git_update":
+            args = (_s(r, "key"), _int(r, "version"), _s(r, "offer"), _s(r, "folder"), _s(r, "bundle_id"))
+            return started("Update", lambda a: a.lc_git_update(*args), renew=False)
         if name == "source_remove":
             app.remove_source(_s(r, "url"))
             return ok("removed")

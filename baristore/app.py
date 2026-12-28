@@ -2854,23 +2854,6 @@ class App:
                             "to": o[2]["version"], "offer": store.offer_id(o[0], o[2])})
         return out
 
-    def link_git_app(self, key, index, expected, bundle_id):
-        """Explicitly associate an untracked local install with a chosen Git variant."""
-        _, v = self.selected(key, index, expected)
-        if not v.get("git"):
-            raise TaskError("This version is no longer offered.")
-        entries = install.installed()
-        e = next((x for x in entries if x.bundle_id == bundle_id), None)
-        if e is None or e.store_key or not e.original_id:
-            raise TaskError("BariStore did not install this app.")
-        self.match_git_app(key, e.ipa_id or e.original_id)
-        e.store_key, e.origin, e.channel = key, v["source_url"], v["channel"]
-        if e.ipa_version:
-            e.version = e.ipa_version
-        e.version_date = ""
-        install.save_installed(entries)
-        return e.name
-
     def update_app(self, bundle_id, expected=None):
         """Installs the newer version over the app, keeping its App IDs,
         options and what signed it."""
@@ -3089,7 +3072,7 @@ class App:
             path = self.fetch(v)
             self.selected(key, index, expected)
             self.match_git_app(key, bundle.peek(path).id)
-            return self.lc_send(path)
+            return self.lc_git_send(path, key)
         source = next((s for s in store.sources() if s["url"] == v["source_url"]), None)
         listed = None
         if source:
@@ -3118,13 +3101,13 @@ class App:
             raise TaskError("Could not find a single matching copy in LiveContainer.")
         return d, matches[0]
 
-    def lc_git_ipa(self, key, index, expected, folder, bundle_id, update=False):
+    def lc_git_update(self, key, index, expected, folder, bundle_id):
         _, v = self.selected(key, index, expected)
         if not v.get("git"):
             raise TaskError("This version is no longer offered.")
         d, target = self.lc_git_target(folder, bundle_id)
         before = lcapps.git_key(d, target)
-        if update and (before != key or not lcapps.newer(v["version"], target["version"])):
+        if before != key or not lcapps.newer(v["version"], target["version"]):
             raise TaskError("This version is no longer offered.")
         path = self.fetch(v)
         self.step("Verifying the app")
@@ -3136,17 +3119,9 @@ class App:
         after, fresh = self.lc_git_target(folder, bundle_id)
         if after["lc"] != d["lc"] or lcapps.git_key(after, fresh) != before:
             raise TaskError("This version is no longer offered.")
-        if update:
-            if not lcapps.newer(info.version or info.build, fresh["version"]):
-                raise TaskError("This version is no longer offered.")
-            return self.lc_send(path)
-        lcapps.set_git_key(after, fresh, key)
-        return fresh["name"]
-
-    def lc_git_unlink(self, folder, bundle_id):
-        d, target = self.lc_git_target(folder, bundle_id)
-        lcapps.set_git_key(d, target, "")
-        return target["name"]
+        if not lcapps.newer(info.version or info.build, fresh["version"]):
+            raise TaskError("This version is no longer offered.")
+        return self.lc_git_send(path, key, host=after["lc"])
 
     def lc_id(self, s):
         """LiveContainer's identifier on the device (the first one: its copies
@@ -3190,9 +3165,29 @@ class App:
         self._received(path)
         install.fits(path, {})
         original = bundle.peek(path).id
-        self.git_receipt_for_path(path, original)
+        git = self.git_receipt_for_path(path, original)
         plan = modules.approved(self.modules, review, original)
-        return self.lc_send(modules.for_elsewhere(self, plan, path) if plan else path)
+        prepared = modules.for_elsewhere(self, plan, path) if plan else path
+        return self.lc_git_send(prepared, git["key"]) if git.get("key") else self.lc_send(prepared)
+
+    def lc_git_send(self, path, key, host=""):
+        info = bundle.peek(path)
+        if not host:
+            try:
+                current = self.load_lc_apps(wait=False)
+                # A cancelled reinstall with the same version is indistinguishable from the existing copy.
+                if not any(a["bundle_id"].casefold() == info.id.casefold() and a["version"] == (info.version or info.build)
+                           for a in current["apps"]):
+                    host = current["lc"]
+            except Exception as e:
+                log("livecontainer: could not identify the Git install destination: %s" % e)
+        result = self.lc_send(path)
+        if host:
+            try:
+                lcapps.remember_git_handoff(host, info, key)
+            except OSError as e:
+                log("livecontainer: could not remember the Git install: %s" % e)
+        return result
 
     def lc_send(self, path):
         from . import web
@@ -3423,17 +3418,18 @@ class App:
 
     # --- JIT, delete, pairing file ------------------------------------------------------------------
 
-    def load_lc_apps(self):
+    def load_lc_apps(self, wait=True):
         """LiveContainer's apps, read on the device (lcapps.py)."""
-        s = self.device()
+        s = self.device(wait=wait)
         lc = self.lc_id(s)
         before = lcapps.saved_apps()
         afc = services.app_container(s, lc, False)
         try:
             apps = lcapps.read(afc, before)
+            receipts = lcapps.git_source_receipts(afc, lc)
         finally:
             afc.close()
-        d = lcapps.save(lc, apps)
+        d = lcapps.save(lc, apps, receipts)
         with self.lock:
             self.i["lc_apps"] = d
         return d

@@ -607,45 +607,6 @@ function versionFact(value, installed = "") {
     <span class="k">${t("Version")}${ic("right", "chev")}</span><span class="v" dir="ltr">${esc(value)}</span></button>`;
 }
 const factBox = (k, val) => `<div><div class="k">${k}</div><div class="v" dir="auto">${esc(val)}</div></div>`;
-function linkGitApp() {
-  const p = cur(), app = appOf(p.key);
-  if (!app?.versions[p.v]?.git) return;
-  const choices = (S.installed || []).filter((a) => !a.store_key && a.original_id);
-  if (!choices.length) return;
-  ask({ title: "Link Installed App",
-    html: `<div class="card">${choices.map((a, i) =>
-      `<button class="li tap" onclick="picked(${i})"><span class="grow" dir="auto">${esc(a.name)}</span><bdi>${esc(a.version)}</bdi></button>`).join("")}</div>`,
-    picks: choices.map((a) => async () => {
-      const r = await actShown("git_link_app", { key: p.key, version: p.v, offer: p.offer, bundle_id: a.bundle_id });
-      if (r.ok) poll();
-    }) });
-}
-async function linkGitLiveContainer() {
-  const p = cur(), { key, v: version, offer } = p;
-  const asset = appOf(key)?.versions[version];
-  if (!asset?.git || !offer || p.readingLc) return;
-  p.readingLc = true; render();
-  let apps;
-  try {
-    const r = await actShown("lc_apps");
-    if (!r.ok || cur() !== p) return;
-    apps = (await api("/api/state")).lc_apps?.apps || [];
-  } catch (_) {
-    toast(t("LiveContainer could not be read."), true);
-    return;
-  } finally {
-    p.readingLc = false;
-    if (cur() === p) render();
-  }
-  if (cur() !== p) return;
-  if (!apps.length) return toast(t("No apps detected."), true);
-  const choices = apps.slice().sort((a,b) => a.name.localeCompare(b.name));
-  ask({ title: "Link Installed App", message: "BariStore downloads the IPA to verify it without installing anything.",
-    html: `<div class="foot address" dir="ltr">${esc(asset.asset_name || "")}</div>
-      <div class="signers">${choices.map((a, i) =>
-        `<button class="signer" onclick="picked(${i})"><span class="grow" dir="auto">${esc(a.name)}</span><bdi>${esc(a.version)}</bdi></button>`).join("")}</div>`,
-    picks: choices.map(({ folder, bundle_id }) => () => actShown("lc_git_link", { key, version, offer, folder, bundle_id })) });
-}
 VIEWS.app = (p) => {
   let a = appOf(p.key);
   if (!a) return navBar() + `<div class="empty" style="padding-top:20vh">${S.refreshing || C.rev == null || !mods.rev && String(p.key).startsWith("module:") ? t("Loading sources…") : t("This app is no longer in your sources.")}</div>`;
@@ -662,12 +623,6 @@ VIEWS.app = (p) => {
     + (tooOld(v?.min_os) ? `<div class="notice bad">${t("This version needs iOS {0}; this device has {1}.", esc(v.min_os), esc(S.ios))}</div>` : "")
     + `<div class="facts">${versionFact(v.version || "—", (v.git ? (S.installed || []).find((e) => e.store_key === a.key) : installedOf(idChoice(a, p.opts)?.id))?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
       ${factBox(t("Extensions"), ext)}${factBox(a.module?t("Module"):t("Source"), v?.source || "")}</div>`
-    + (v.git && (S.installed || []).some((e) => !e.store_key && e.original_id) && !isInstalled(a)
-      ? `<div class="card"><button class="li tap" onclick="linkGitApp()"><span class="grow t center">${t("Link Installed App")}</span></button></div>` : "")
-    + (v.git && (lcOnDevice() || S.lc_apps?.apps?.length)
-      ? `<div class="card"><button class="li tap" onclick="linkGitLiveContainer()" ${p.readingLc ? "disabled" : ""}>
-        <span class="grow t">${p.readingLc ? t("Reading LiveContainer…") : t("Link Installed App")}</span>
-        <span class="muted small">${t("In LiveContainer")}</span>${chev()}</button></div>` : "")
     + (a.versions.length > 1 ? versionPicker(a, p, v) : "")
     + (shots.length ? `<div class="shots">${shots.map((u, i) => `<button class="pic${shownPics.has(u) ? "" : " loading"}" aria-label="${t("Screenshots")}" onclick="openViewer(${i})">${pic(u, true)}</button>`).join("")}</div>` : "")
     + (desc ? `<div class="desc${p.more ? " open" : ""}"><p dir="auto">${esc(desc.slice(0, 20000))}</p>

@@ -28,7 +28,7 @@ import time
 import urllib.parse
 import uuid
 
-from . import png, state, store
+from . import git_sources, png, state, store
 from .log import line as log
 
 APPS = "/Documents/Applications"
@@ -345,8 +345,9 @@ def saved_apps():
     return (saved() or {"apps": []})["apps"]
 
 
-def save(lc, apps):
-    d = {"lc": lc, "apps": apps, "at": int(time.time())}
+def save(lc, apps, source_receipts=None):
+    d = {"lc": lc, "apps": apps, "at": int(time.time()),
+         "git_keys": confirmed_git_keys(lc, apps, source_receipts or {})}
     state.write_private(state.path("lc-apps.json"), json.dumps(d))
     wanted = {_icon_name(a["bundle_id"]) for a in apps}
     try:
@@ -369,29 +370,70 @@ def newer(a, b):
 _git_lock = threading.Lock()
 
 
-def _git_bindings():
-    d = state.read_json(state.path("lc-git-sources.json"))
+def _handoffs():
+    d = state.read_json(state.path("lc-git-handoffs.json"))
     return d if isinstance(d, dict) else {}
 
 
-def _git_target(d, app):
-    # Scope links to the discovered LiveContainer copy and its actual app.
-    return json.dumps([d["lc"], app["folder"], app["bundle_id"].casefold()])
+def _identity(lc, bundle_id, version):
+    return json.dumps([lc, bundle_id.casefold(), version])
+
+
+def remember_git_handoff(lc, info, key):
+    """Record the verified IPA, not an installation. Match it on the next device scan."""
+    version = info.version or info.build
+    if not lc or not key or not version:
+        return
+    target = _identity(lc, info.id, version)
+    with _git_lock:
+        d = dict(_handoffs())
+        d.pop(target, None)
+        d[target] = key
+        state.write_private(state.path("lc-git-handoffs.json"), json.dumps(dict(list(d.items())[-256:])))
+
+
+def git_source_receipts(afc, lc):
+    """Optional Git release receipts from LiveContainer versions that publish them."""
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", lc):
+        return {}
+    prefs = _plist(afc, "/Library/Preferences/%s.plist" % lc) or {}
+    raw = prefs.get("LCGitHubSourceReceipts")
+    if not isinstance(raw, bytes) or len(raw) > 512 << 10:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def confirmed_git_keys(lc, apps, receipts):
+    handoffs = _handoffs()
+    verified = {}
+    for receipt in receipts.values():
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("selection"), dict):
+            continue
+        s = receipt["selection"]
+        repo_url, filename, tag = s.get("repository"), s.get("asset"), s.get("tag")
+        bid, version = receipt.get("bundleIdentifier"), receipt.get("installedVersion")
+        if not all(isinstance(x, str) and 0 < len(x) <= 2048 for x in (repo_url, filename, bid, version)):
+            continue
+        repo = git_sources.repository(repo_url)
+        if not repo or not filename.lower().endswith(".ipa") or any(c in filename for c in "/\\"):
+            continue
+        key = git_sources.file_key(git_sources.DirectIPA(repo, filename, tag if isinstance(tag, str) else ""), version)
+        verified.setdefault(_identity(lc, bid, version), set()).add(key)
+    keys = {}
+    for a in apps:
+        identity = _identity(lc, a["bundle_id"], a["version"])
+        choices = verified.get(identity, set()) | ({handoffs[identity]} if handoffs.get(identity) else set())
+        if len(choices) == 1:
+            keys[a["folder"]] = next(iter(choices))
+    return keys
 
 
 def git_key(d, app):
-    return _git_bindings().get(_git_target(d, app), "")
-
-
-def set_git_key(d, app, key):
-    with _git_lock:
-        values = dict(_git_bindings())
-        target = _git_target(d, app)
-        if key:
-            values[target] = key
-        else:
-            values.pop(target, None)
-        state.write_private(state.path("lc-git-sources.json"), json.dumps(values))
+    return d.get("git_keys", {}).get(app["folder"], "")
 
 
 def with_updates(d, catalog):
@@ -407,16 +449,13 @@ def with_updates(d, catalog):
     for a in d["apps"]:
         bid = a["bundle_id"].casefold()
         counts[bid] = counts.get(bid, 0) + 1
-    bindings = _git_bindings() if d.get("lc") else {}
     apps = []
     for a in d["apps"]:
         a = dict(a)
         bid = a["bundle_id"].casefold()
-        linked = bindings.get(_git_target(d, a)) if bindings else None
+        linked = git_key(d, a)
         choices_from = [by_key[linked]] if linked in by_key and counts[bid] == 1 else []
-        if linked:
-            a["git_linked"] = True
-        else:
+        if not linked:
             choices_from = by_id.get(bid, ())
         best, choices = None, {}
         for c in choices_from:

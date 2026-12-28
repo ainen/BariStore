@@ -1198,8 +1198,6 @@
  "Git Sources": "Git 來源",
  "Git token storage is unavailable.": "無法儲存 Git 權杖。",
  "Could not find a single matching copy in LiveContainer.": "無法在 LiveContainer 中找到唯一符合的副本。",
- "BariStore downloads the IPA to verify it without installing anything.": "BariStore 會下載 IPA 以進行驗證，不會安裝任何內容。",
- "Link Installed App": "連結已安裝的 App",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "貼上 AltStore 來源或公開的 GitHub 或 GitLab 儲存庫網址。",
  "Paste an IPA link or a public GitHub or GitLab repository URL.": "貼上 IPA 連結或公開的 GitHub 或 GitLab 儲存庫網址。",
  "Remove token?": "移除權杖？",

@@ -57,14 +57,16 @@ VIEWS.sources = (p) => pageHtml(t("Sources"), `
 function sourceApps(url) {
   return C.apps.flatMap((a) => {
     const i = a.versions.findIndex((v) => v.source_url === url);
-    return i < 0 ? [] : [{ a, i, name: a.versions[i].app_name || a.name }];
+    return i < 0 ? [] : [{ a, i, name: (a.versions[i].git ? asShown(a, i).name : a.versions[i].app_name) || a.name }];
   }).sort((x, y) => x.name.localeCompare(y.name));
 }
 function sourceRows(p) {
   const found = sourceApps(p.url).filter((x) => matches(x.a, p.q));
   const rowFor = ({ a, i, name }) => {
     const v = a.versions[i], installed = v.git && (S.installed || []).find((e) => e.store_key === a.key);
-    const sub = [v.version, installed ? t("Installed {0}", installed.version) : asShown(a, i).developer].filter(Boolean).join(" · ");
+    const app = asShown(a, i);
+    const variant = gitVariant(a, v);
+    const sub = [variant || v.version, installed ? t("Installed {0}", installed.version) : (variant ? "" : app.developer)].filter(Boolean).join(" · ");
     return lockup(a, { i, name, sub });
   };
   return found.length ? `<div class="card">${batched(found, p, rowFor)}</div>`

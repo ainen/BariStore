@@ -105,6 +105,7 @@ const P = {
   layers: '<path d="M12 4.5l9 5-9 5-9-5z"/><path d="M3 14.5l9 5 9-5"/>',
   star: '<path d="M12 3.85l2.6 5.6 6.1.6-4.6 4.1 1.3 6-5.4-3.1-5.4 3.1 1.3-6-4.6-4.1 6.1-.6z"/>',
   news: '<rect x="3" y="4" width="14" height="16" rx="2.5"/><path d="M17 8h2a2 2 0 0 1 2 2v7.5a2.5 2.5 0 0 1-2.5 2.5H7"/><path d="M7 8.5h6M7 12h6M7 15.5h4"/>',
+  branch: '<path d="M6 9.5v5M18 9.5a7 7 0 0 1-7 7H8.5"/><circle cx="6" cy="7" r="2.5"/><circle cx="6" cy="17" r="2.5"/><circle cx="18" cy="7" r="2.5"/>',
   grid: '<rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/>',
   refresh: '<path d="M20 11.78A8 8 0 1 1 17.6 6.28"/><path d="M20 4.28v5h-5"/>',
   right: '<path d="M9 6l6 6-6 6"/>', left: '<path d="M15 5l-7 7 7 7"/>', down: '<path d="M6 9l6 6 6-6"/>',

@@ -85,6 +85,11 @@ class GitSources(unittest.TestCase):
         self.assertEqual(len({a["key"] for a in new_doc["apps"]}), 3)
         self.assertEqual(old_app["versions"][0]["sha256"], "a" * 64)
         self.assertEqual(new_app["description"], "A game emulator")
+        self.assertEqual([a["name"] for a in new_doc["apps"]], ["ManicEMU"] * 3)
+        self.assertEqual([a["versions"][0]["asset_name"] for a in new_doc["apps"]],
+                         [a["name"] for a in (phone, watch, tv)])
+        self.assertTrue(all(a["versions"][0]["multiple_assets"] for a in new_doc["apps"]))
+        self.assertFalse(old_app["versions"][0]["multiple_assets"])
         self.assertTrue(store.newer(new_app["versions"][0], "2.0.2"))
 
     def test_ambiguous_and_malformed_variants_fail_safely(self):

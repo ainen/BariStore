@@ -9,7 +9,7 @@ function categoryName(c) { return c === "all" ? t("All apps") : t(CATEGORIES.fin
 const appOf = (key) => catalogApps().find((a) => a.key === key);
 function matches(a, q) {
   q = (q || "").trim().toLowerCase();
-  return !q || [a.name, a.developer, a.subtitle, a.bundle_id, ...a.versions.map((v) => v.app_name),
+  return !q || [a.name, a.developer, a.subtitle, a.bundle_id, ...a.versions.flatMap((v) => [v.app_name, v.git ? v.source : "", v.asset_name]),
     ...Object.values(a.by_source || {}).flatMap((f) => [f.name, f.developer, f.subtitle])]
     .some((x) => (x || "").toLowerCase().includes(q));
 }
@@ -17,13 +17,17 @@ function matches(a, q) {
  *  the name, developer, subtitle, description, icon, tint, screenshots and category that version's source gives,
  *  each the app's own where that source gives none (store.py, as_shown). */
 function asShown(a, i) {
-  if (!a.by_source) return a;
-  const said = a.by_source[a.versions[i ?? defaultVersion(a)]?.source_url];
+  const v = a.versions[i ?? defaultVersion(a)];
+  // Git cache entries from older builds may still name the app after the IPA.
+  if (v?.git && v.source) return { ...a, name: v.source };
+  const said = a.by_source?.[v?.source_url];
   if (!said) return a;
   const out = { ...a };
   for (const [k, x] of Object.entries(said)) if (Array.isArray(x) ? x.length : x) out[k] = x;
   return out;
 }
+// Old cached Git entries used the filename as the title when there were variants.
+const gitVariant = (a, v) => v?.git && (v.multiple_assets ?? (a.name !== v.source)) ? v.asset_name : "";
 const byShownName = (a, b) => asShown(a).name.localeCompare(asShown(b).name);
 /** BariStore's installs of a store app: from its own catalog entry, or added by hand with its identifier. */
 function copyOf(i, a) { if(a.module)return !!a.bundle_id && (i.ipa_id||i.original_id)===a.bundle_id; return i.store_key ? i.store_key === a.key : i.original_id === a.bundle_id; }
@@ -44,10 +48,12 @@ function appMark(a, i) {
 }
 /** The whole row opens the app's page. */
 function lockup(a, { i = "", name = "", sub = "" } = {}) {
-  const s = asShown(a, i === "" ? undefined : +i);
+  const n = i === "" ? defaultVersion(a) : +i;
+  const s = asShown(a, n), v = a.versions[n];
+  const variant = gitVariant(a, v);
   return `<button class="lock" data-key="${esc(a.key)}" data-i="${i}"
     onclick="openApp(this.dataset.key, this.dataset.i)">${iconHtml(s)}
-    <div class="grow"><div class="nm ell" dir="auto">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || shortText(s) || s.developer || "")}</div></div>
+    <div class="grow"><div class="nm ell" dir="auto">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || variant || shortText(s) || s.developer || "")}</div></div>
     ${appMark(a, i)}</button>`;
 }
 /** A list shows a batch at a time: the next one when its end comes near (scrolling). */
@@ -581,7 +587,8 @@ VIEWS.app = (p) => {
   const shots = appShots(a);
   const ext = info?.state === "ok" ? (info.extensions ? String(info.extensions) : t("None")) : info?.state === "loading" ? "…" : "—";
   const desc = plain(tr(a.description || "")), notes = plain(v?.notes, v?.version);
-  return installBar(a, p, v?.version) + installHead(a, p, { title: v?.app_name || a.name, sub: a.developer || shortText(a), version: v?.version, lc: "installToLc()" })
+  return installBar(a, p, v?.version) + installHead(a, p, { title: (v.git ? a.name : v.app_name) || a.name, sub: a.developer || shortText(a), version: v.version, lc: "installToLc()" })
+    + (v.git && v.asset_name ? `<div class="foot address" dir="ltr">${esc(v.asset_name)}</div>` : "")
     + (v?.warning ? `<div class="notice">${esc(tr(v.warning))}</div>` : "")
     + (tooOld(v?.min_os) ? `<div class="notice bad">${t("This version needs iOS {0}; this device has {1}.", esc(v.min_os), esc(S.ios))}</div>` : "")
     + `<div class="facts">${versionFact(v.version || "—", (v.git ? (S.installed || []).find((e) => e.store_key === a.key) : installedOf(idChoice(a, p.opts)?.id))?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}

@@ -334,9 +334,9 @@ def _catalog(repo, project, doc, version, date, files):
         v = {"source": name, "source_url": repo.url, "channel": "", "version": version,
              "date": date, "url": url, "size": size, "sha256": sha, "min_os": "",
              "notes": _text(doc, "body" if repo.host == "github.com" else "description", 8000),
-             "warning": "", "copy": "", "git": repo.provider, "asset_name": filename, "public": True}
-        label = name if len(files) == 1 else filename[:-4]
-        apps.append({"key": key, "bundle_id": "", "name": label, "developer": display_owner, "subtitle": "",
+             "warning": "", "copy": "", "git": repo.provider, "asset_name": filename,
+             "multiple_assets": len(files) > 1, "public": True}
+        apps.append({"key": key, "bundle_id": "", "name": name, "developer": display_owner, "subtitle": "",
                      "description": about, "icon": icon, "tint": "", "category": "", "recommended": False,
                      "screenshots": [], "versions": [v]})
     return {"url": repo.url, "name": name, "identifier": app_key(repo, ""), "apps": apps, "news": []}

@@ -92,7 +92,7 @@ VIEWS.home_options = () => {
     <div class="card ics" style="margin-top:14px">${navRow("push({kind:'donate'})", sq("heart", COLOURS.pink), t("Support BariStore"))}</div>
     <div class="card ics" style="margin-top:22px">
       ${navRow("push({kind:'sources'})", sq("layers", COLOURS.yellow), t("Sources"), C.sources.filter((s) => !s.off).length)}
-      ${navRow("push({kind:'git_tokens'})", sq("lock", COLOURS.indigo), t("Git Sources"))}
+      ${navRow("push({kind:'git_tokens'})", sq("branch", COLOURS.indigo), t("Git Sources"))}
       ${navRow("push({kind:'modules'})", sq("puzzle", COLOURS.indigo), t("Modules"), activeModules().length || "")}
       ${navRow("push({kind:'pairing'})", sq("link", COLOURS.green), t("Pairing"), st.paired ? esc(st.device_name || t("Paired")) : t("Not paired"))}
       ${navRow("push({kind:'enterprises'})", sq("cert", COLOURS.purple), t("Added certificates"), st.enterprise.length || "")}

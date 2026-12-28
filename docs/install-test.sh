@@ -5,7 +5,7 @@ if [ "${TERM_PROGRAM:-}" != "a-Shell" ]; then
     exit 1
 fi
 
-COMMIT=e91c9f99aa004474e18e3634ea27bf70a02f737e
+COMMIT=01711ac590a09c30c755e86d61d795493d5d1b2b
 ROOT="$HOME/Documents/.baristore-test"
 BIN="$HOME/Documents/bin"
 BUILD="$ROOT/build-$COMMIT"
@@ -30,7 +30,7 @@ import sys
 
 root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".baristore-test")
 os.environ["BARISTORE_HOME"] = os.path.join(root, "state")
-sys.path.insert(0, os.path.join(root, "build-e91c9f99aa004474e18e3634ea27bf70a02f737e"))
+sys.path.insert(0, os.path.join(root, "build-01711ac590a09c30c755e86d61d795493d5d1b2b"))
 from baristore import launcher
 
 if sys.argv[1:2] == ["update"]:

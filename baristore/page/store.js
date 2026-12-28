@@ -632,7 +632,6 @@ VIEWS.app = (p) => {
   const ext = info?.state === "ok" ? (info.extensions ? String(info.extensions) : t("None")) : info?.state === "loading" ? "…" : "—";
   const desc = plain(tr(a.description || "")), notes = plain(v?.notes, v?.version);
   return installBar(a, p, v?.version) + installHead(a, p, { title: (v.git ? a.name : v.app_name) || a.name, sub: a.developer || shortText(a), version: v.version, lc: "installToLc()" })
-    + (v.git && v.asset_name ? `<div class="foot address" dir="ltr">${esc(v.asset_name)}</div>` : "")
     + (v?.warning ? `<div class="notice">${esc(tr(v.warning))}</div>` : "")
     + (tooOld(v?.min_os) ? `<div class="notice bad">${t("This version needs iOS {0}; this device has {1}.", esc(v.min_os), esc(S.ios))}</div>` : "")
     + `<div class="facts">${versionFact(v.version || "—", (v.git ? (S.installed || []).find((e) => e.store_key === a.key) : installedOf(idChoice(a, p.opts)?.id))?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}

@@ -83,8 +83,9 @@ function lcUpdate(b) {
     : actShown("lc_install", { key, version, offer, name });
   const list = update.choices;
   if (!list) return send(update);
-  const message = update.variant_unverified ? t("LiveContainer does not report which IPA variant is installed. Choose the variant you want to install.") : name;
-  ask({ title: t("Choose a version"), message, picks: list.map((v) => () => send(v)),
+  const message = update.git_variant_picker
+    ? t("Choose an IPA or source for this update. LiveContainer may not know which IPA variant is installed.") : name;
+  ask({ title: t(update.git_variant_picker ? "Choose an IPA" : "Choose a version"), message, picks: list.map((v) => () => send(v)),
     html: `<div class="signers">${list.map((v, i) => `<button class="signer" onclick="picked(${i})" ${v.eligible ? "" : "disabled"}>
       <div class="grow"><div class="b" dir="auto" style="overflow-wrap:anywhere">${esc(v.name)} · ${ver(v.to)}</div>
       <div class="muted small" dir="auto">${esc(v.source)}</div></div></button>`).join("")}</div>` });

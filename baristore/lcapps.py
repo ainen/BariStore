@@ -454,15 +454,20 @@ def matched_git_keys(lc, apps, receipts):
 
 def suggested_git_keys(lc, apps):
     """A completed file transfer can suggest a repository, never prove a variant."""
-    handoffs = _handoffs()
-    hints = {}
-    for app in apps:
-        if not app.get("folder") or not app.get("version"):
+    by_id, exact = {}, {}
+    for identity, key in _handoffs().items():
+        if not isinstance(key, str) or not key.startswith("git:"):
             continue
-        key = handoffs.get(_identity(lc, app["bundle_id"], app["version"]))
-        if isinstance(key, str) and key.startswith("git:"):
-            hints[app["folder"]] = key
-    return hints
+        try:
+            host, bundle_id, _ = json.loads(identity)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if host == lc and isinstance(bundle_id, str):
+            by_id[bundle_id] = key
+            exact[identity] = key
+    return {app["folder"]: exact.get(_identity(lc, app["bundle_id"], app["version"]))
+            or by_id[app["bundle_id"].casefold()] for app in apps
+            if app.get("folder") and app.get("version") and app["bundle_id"].casefold() in by_id}
 
 
 def _git_sources(app):
@@ -470,11 +475,12 @@ def _git_sources(app):
             if v.get("git") and v.get("source_url")}
 
 
-def _suggested_update(d, app, by_key, by_git_source):
-    hint = d.get("git_hints", {}).get(app.get("folder"))
-    source = by_key.get(hint)
+def _git_update_choices(d, app, by_key, by_git_source):
+    # Receipts can identify a source, but should not bypass a user’s IPA choice.
+    key = git_key(d, app) or d.get("git_hints", {}).get(app.get("folder"))
+    source = by_key.get(key)
     if not source:
-        return None
+        return []
     choices = {}
     for repo in sorted(_git_sources(source)):
         for candidate in by_git_source.get(repo, ()):
@@ -490,13 +496,7 @@ def _suggested_update(d, app, by_key, by_git_source):
                                 "offer": store.offer_id(key, v), "eligible": True,
                                 "name": v.get("asset_name") or candidate.get("name", ""),
                                 "source": v.get("source", "")}
-    if not choices:
-        return None
-    best = next(iter(choices.values()))
-    for choice in choices.values():
-        if newer(choice["to"], best["to"]):
-            best = choice
-    return {**best, "choices": list(choices.values()), "variant_unverified": True}
+    return list(choices.values())
 
 
 def git_offer(d, catalog, folder, key, index, offer):
@@ -534,24 +534,18 @@ def with_updates(d, catalog):
     for a in d["apps"]:
         a = dict(a)
         bid = a["bundle_id"].casefold()
-        linked = git_key(d, a)
-        if linked:
-            choices_from = [by_key[linked]] if linked in by_key and counts[bid] == 1 else ()
-        else:
-            choices_from = by_id.get(bid, ())
+        choices_from = by_id.get(bid, ())
         best, choices = None, {}
         for c in choices_from:
             for n, v in enumerate(c.get("versions", [])):
-                if bool(v.get("git")) != bool(linked) or v.get("channel", "") not in ("", "stable"):
+                if v.get("git") or v.get("channel", "") not in ("", "stable"):
                     continue
                 name = v.get("app_name") or c.get("name", "")
                 group = (name, v.get("source_url", ""), c["key"])
                 if group in choices and not newer(v.get("version"), choices[group]["to"]):
                     continue
                 option = {"key": c["key"], "version": n, "to": v["version"]}
-                if linked:
-                    option.update(git=True, offer=store.offer_id(c["key"], v))
-                elif v.get("offer"):
+                if v.get("offer"):
                     option["offer"] = v["offer"]
                 eligible = newer(v.get("version"), a["version"])
                 choices[group] = dict(option, name=name, source=v.get("source", ""), eligible=eligible)
@@ -559,8 +553,18 @@ def with_updates(d, catalog):
                     best = option
         if best and len(choices) > 1 and "offer" in best:
             best["choices"] = list(choices.values())
-        if not best and not linked and counts[bid] == 1:
-            best = _suggested_update(d, a, by_key, by_git_source)
+        git_choices = _git_update_choices(d, a, by_key, by_git_source) if counts[bid] == 1 else []
+        if git_choices:
+            # An AltStore-format match must not hide the Git offers. Keep
+            # ordinary AltStore-only updates on their existing path.
+            alt = [v for v in choices.values() if v["eligible"] and v.get("offer")]
+            candidates = [*git_choices, *alt]
+            best = candidates[0]
+            for v in candidates[1:]:
+                if newer(v["to"], best["to"]):
+                    best = v
+            best = {**best, "choices": candidates,
+                    "git_variant_picker": True, "variant_unverified": not bool(git_key(d, a))}
         a["update"] = best
         apps.append(a)
     return {"apps": apps, "at": d.get("at", 0)}

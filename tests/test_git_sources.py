@@ -294,13 +294,36 @@ class GitSources(unittest.TestCase):
                        "source_url": "https://github.com/example/guest", "asset_name": "Guest.ipa"}
             candidate = {"bundle_id": "", "key": key, "versions": [version]}
             from types import SimpleNamespace
-            lcapps.remember_git_handoff(host, SimpleNamespace(id=guest["bundle_id"], version="1.0"), key)
+            # The verified IPA was a newer version; the guest was later installed manually.
+            lcapps.remember_git_handoff(host, SimpleNamespace(id=guest["bundle_id"], version="2.0"), key)
             d = lcapps.save(host, [guest])
             self.assertEqual(d["git_keys"], {})
             self.assertTrue(d["git_receipts_only"])
             update = lcapps.with_updates(d, [candidate])["apps"][0]["update"]
             self.assertTrue(update["variant_unverified"])
             self.assertEqual([v["key"] for v in update["choices"]], [key])
+
+    def test_git_chooser_is_not_hidden_by_receipt_or_altstore_source(self):
+        guest = {"bundle_id": "org.test.guest", "version": "1.0", "folder": "Guest.app"}
+        base = {"git": "GitHub", "channel": "", "version": "2.0",
+                "source_url": "https://github.com/example/guest", "source": "Example Git"}
+        offers = [
+            {"key": "git:phone", "versions": [{**base, "asset_name": "Phone.ipa"}]},
+            {"key": "git:watch", "versions": [{**base, "asset_name": "WithWatch.ipa"}]},
+            {"key": "alt:guest", "bundle_id": guest["bundle_id"], "name": "Guest",
+             "versions": [{"version": "2.0", "offer": "alt-offer", "source": "Example AltStore"}]},
+        ]
+        for field in ("git_hints", "git_keys"):
+            with self.subTest(field=field):
+                d = {"apps": [guest], field: {guest["folder"]: "git:phone"}}
+                u = lcapps.with_updates(d, offers)["apps"][0]["update"]
+                self.assertTrue(u["git_variant_picker"])
+                self.assertEqual([v["name"] for v in u["choices"]], ["Phone.ipa", "WithWatch.ipa", "Guest"])
+                choice = u["choices"][1]
+                self.assertTrue(lcapps.git_offer(d, offers, guest["folder"], choice["key"], 0, choice["offer"]))
+                self.assertFalse(lcapps.git_offer(d, offers, guest["folder"], choice["key"], 0, "stale"))
+        u = lcapps.with_updates({"apps": [guest]}, offers)["apps"][0]["update"]
+        self.assertEqual(u, {"key": "alt:guest", "version": 0, "to": "2.0", "offer": "alt-offer"})
 
     def test_import_drops_legacy_unproven_cached_git_keys(self):
         with patch.object(lcapps, "open", unittest.mock.mock_open(read_data=(

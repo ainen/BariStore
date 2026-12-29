@@ -49,20 +49,29 @@ VIEWS.sources = (p) => pageHtml(t("Sources"), `
     <div class="duo"><button class="btn sec" onclick="push({kind:'srcimport'})">${ic("import")}<span>${t("Import")}</span></button>
       <button class="btn sec" onclick="exportSources()" ${C.sources.length ? "" : "disabled"}>${ic("share")}<span>${t("Export")}</span></button></div>
     ${lab(t("Add a source"))}<div class="card addsrc"><input class="field" id="srcurl" type="url" dir="ltr" autocapitalize="none" spellcheck="false"
-      placeholder="https://example.com/apps.json" ${p.adding ? "disabled" : ""} onkeydown="if(event.key==='Enter')addSource(this.value)">
+      placeholder="https://…" aria-label="${t("Add a source")}" ${p.adding ? "disabled" : ""} onkeydown="if(event.key==='Enter')addSource(this.value)">
       <button class="get fill${p.adding && p.adding === p.typed ? " loading" : ""}" ${p.adding ? "disabled" : ""} onclick="addSource($('#srcurl').value)">${p.adding && p.adding === p.typed ? "" : t("Add")}</button></div>
+    ${foot(t("Paste an AltStore source or a public GitHub or GitLab repository URL."))}
     <div id="srclist">${srcList(p)}</div>`);
 /** Sources › a source: its apps alone, each as this source gives it (its name, its version), a batch at a time. */
 function sourceApps(url) {
   return C.apps.flatMap((a) => {
     const i = a.versions.findIndex((v) => v.source_url === url);
-    return i < 0 ? [] : [{ a, i, name: a.versions[i].app_name || a.name }];
+    if (i < 0) return [];
+    const v = a.versions[i];
+    return [{ a, i, name: (v.git ? asShown(a, i).name : v.app_name) || a.name }];
   }).sort((x, y) => x.name.localeCompare(y.name));
 }
 function sourceRows(p) {
-  const found = sourceApps(p.url).filter((x) => matches(x.a, p.q));
-  return found.length ? `<div class="card">${batched(found, p, ({ a, i, name }) => lockup(a, { i, name,
-      sub: [a.versions[i].version, asShown(a, i).developer].filter(Boolean).join(" · ") }))}</div>`
+  const found = groupGitRows(sourceApps(p.url).filter((x) => matches(x.a, p.q)), ({ a, i }) => a.versions[i]);
+  const rowFor = ({ a, i, name }) => {
+    const v = a.versions[i], installed = v.git && installedGitVariant(a);
+    const app = asShown(a, i);
+    const sub = gitOffers(gitGroup(v)).length > 1 ? shortText(app)
+      : [v.version, installed ? t("Installed {0}", installed.version) : app.developer].filter(Boolean).join(" · ");
+    return lockup(a, { i, name, sub });
+  };
+  return found.length ? `<div class="card">${batched(found, p, rowFor)}</div>`
     : `<div class="empty">${S.refreshing ? t("Loading sources…") : p.q ? t("No apps match.") : t("No apps.")}</div>`;
 }
 async function moveSource(delta) {
@@ -77,7 +86,7 @@ async function moveSource(delta) {
 VIEWS.source = (p) => {
   const s = C.sources.find((x) => x.url === p.url);
   if (!s) return pageHtml(t("Sources"), `<div class="empty">${t("This source is no longer in your list.")}</div>`);
-  const count = sourceApps(p.url).length;
+  const count = groupGitRows(sourceApps(p.url), ({ a, i }) => a.versions[i]).length;
   const turn = `<button class="li tap" data-url="${esc(s.url)}" onclick="${s.off ? "srcOn" : "srcOff"}(this.dataset.url)"><span class="grow t center">${s.off ? t("Enable") : t("Disable")}</span></button>`;
   const active = C.sources.filter((x) => !x.off), i = active.indexOf(s);
   return pageHtml(s.name, `<div class="foot address" dir="ltr">${esc(s.url)}</div>

@@ -672,7 +672,7 @@ QUIET = frozenset((
     "ipa_info", "check_self_update", "check_updates", "lc_apps", "certificates", "kept_certificates",
     "catalog_refresh", "copy", "dismiss", "wait_check", "link_done", "open_link", "open_shortcuts", "clashmi_profile",
     "pair", "import_pairing", "login", "reauthenticate", "sources_import", "install", "install_local", "ipa_fetch", "lc_install", "lc_install_local",
-    "sign_again", "refresh", "refresh_all", "refresh_module", "delete", "jit", "add_home", "update_app", "update_all", "update", "place_pairing",
+    "lc_git_update", "sign_again", "refresh", "refresh_all", "refresh_module", "delete", "jit", "add_home", "update_app", "update_all", "update", "place_pairing",
     "revoke_certificate", "export_certificate", "import_certificate", "lc_certificate"))
 BUSY = "BariStore is busy with another task: try again once it ends."
 
@@ -834,6 +834,20 @@ def action(app, r, web):
         if name == "source_add":
             # Read first: one that does not answer, or is no AltSource, is not added (M2, E9).
             return ok(app.add_source(_s(r, "url")))
+        if name in ("git_token_status", "git_token_save", "git_token_remove"):
+            # Credentials stay out of snapshots, task logs and HTTP replies.
+            from . import git_tokens
+            try:
+                if name == "git_token_save":
+                    git_tokens.save(_s(r, "provider"), _s(r, "token"))
+                elif name == "git_token_remove":
+                    git_tokens.remove(_s(r, "provider"))
+                return {"ok": True, **git_tokens.status()}
+            except (ValueError, RuntimeError) as e:
+                return {"ok": False, "message": str(e)}
+        if name == "lc_git_update":
+            args = (_s(r, "key"), _int(r, "version"), _s(r, "offer"), _s(r, "folder"), _s(r, "bundle_id"))
+            return started("Update", lambda a: a.lc_git_update(*args), renew=False)
         if name == "source_remove":
             app.remove_source(_s(r, "url"))
             return ok("removed")

@@ -16,6 +16,7 @@ first). An app LiveContainer never ran gets its data container first, as
 LiveContainer's own run does (`give_container`)."""
 
 import base64
+from collections import Counter
 import hashlib
 import io
 import json
@@ -28,7 +29,7 @@ import time
 import urllib.parse
 import uuid
 
-from . import png, state, store
+from . import git_sources, png, state, store
 from .log import line as log
 
 APPS = "/Documents/Applications"
@@ -337,6 +338,9 @@ def saved():
         return None
     d["apps"] = [a for a in d["apps"] if isinstance(a, dict) and isinstance(a.get("bundle_id"), str)
                  and isinstance(a.get("folder"), str)]
+    # Old cache rows combined install receipts with handoff-only observations.
+    if not d.get("git_receipts_only"):
+        d.pop("git_keys", None)
     return d
 
 
@@ -345,8 +349,11 @@ def saved_apps():
     return (saved() or {"apps": []})["apps"]
 
 
-def save(lc, apps):
-    d = {"lc": lc, "apps": apps, "at": int(time.time())}
+def save(lc, apps, source_receipts=None):
+    d = {"lc": lc, "apps": apps, "at": int(time.time()),
+         "git_receipts_only": True,
+         "git_keys": matched_git_keys(lc, apps, source_receipts or {}),
+         "git_hints": suggested_git_keys(lc, apps)}
     state.write_private(state.path("lc-apps.json"), json.dumps(d))
     wanted = {_icon_name(a["bundle_id"]) for a in apps}
     try:
@@ -366,36 +373,202 @@ def newer(a, b):
     return store.newer({"version": a}, b)
 
 
+_git_lock = threading.Lock()
+
+
+def _handoffs():
+    d = state.read_json(state.path("lc-git-handoffs.json"))
+    return d if isinstance(d, dict) else {}
+
+
+def _identity(lc, bundle_id, version):
+    return json.dumps([lc, bundle_id.casefold(), version])
+
+
+def remember_git_handoff(lc, info, key):
+    """Remember where a verified IPA came from, not which variant was installed."""
+    version = info.version or info.build
+    if not lc or not key or not version:
+        return
+    target = _identity(lc, info.id, version)
+    with _git_lock:
+        d = dict(_handoffs())
+        d.pop(target, None)
+        d[target] = key
+        state.write_private(state.path("lc-git-handoffs.json"), json.dumps(dict(list(d.items())[-256:])))
+
+
+def git_source_receipts(afc, lc):
+    """Optional Git release receipts from LiveContainer versions that publish them."""
+    if not re.fullmatch(r"[A-Za-z0-9.-]+", lc):
+        return {}
+    prefs = _plist(afc, "/Library/Preferences/%s.plist" % lc) or {}
+    raw = prefs.get("LCGitHubSourceReceipts")
+    if not isinstance(raw, bytes) or len(raw) > 512 << 10:
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _receipt_variant(receipt):
+    if not isinstance(receipt, dict):
+        return None
+    selected = receipt.get("selection")
+    if not isinstance(selected, dict):
+        return None
+    bid, version = receipt.get("bundleIdentifier"), receipt.get("installedVersion")
+    repo_url, filename = selected.get("repository"), selected.get("asset")
+    if not all(isinstance(x, str) and 0 < len(x) <= 2048 for x in (bid, version, repo_url, filename)):
+        return None
+    repo = git_sources.repository(repo_url)
+    if not repo or not filename.lower().endswith(".ipa") or any(c in filename for c in "/\\"):
+        return None
+    tag = selected.get("tag")
+    direct = git_sources.DirectIPA(repo, filename, tag if isinstance(tag, str) else "")
+    return bid, version, git_sources.file_key(direct, version)
+
+
+def matched_git_keys(lc, apps, receipts):
+    """Match the exact variant to an installed guest; do not resolve conflicts by name."""
+    variants = {}
+    for receipt in receipts.values():
+        match = _receipt_variant(receipt)
+        if match:
+            bundle_id, version, key = match
+            variants.setdefault(_identity(lc, bundle_id, version), set()).add(key)
+
+    keys = {}
+    for app in apps:
+        version, folder = app.get("version"), app.get("folder")
+        if not version or not folder:
+            continue
+        identity = _identity(lc, app["bundle_id"], version)
+        choices = variants.get(identity, set())
+        if len(choices) == 1:
+            keys[folder] = next(iter(choices))
+    return keys
+
+
+def suggested_git_keys(lc, apps):
+    """A completed file transfer can suggest a repository, never prove a variant."""
+    by_id, exact = {}, {}
+    for identity, key in _handoffs().items():
+        if not isinstance(key, str) or not key.startswith("git:"):
+            continue
+        try:
+            host, bundle_id, _ = json.loads(identity)
+        except (ValueError, TypeError, RecursionError):
+            continue
+        if host == lc and isinstance(bundle_id, str):
+            by_id[bundle_id] = key
+            exact[identity] = key
+    return {app["folder"]: exact.get(_identity(lc, app["bundle_id"], app["version"]))
+            or by_id[app["bundle_id"].casefold()] for app in apps
+            if app.get("folder") and app.get("version") and app["bundle_id"].casefold() in by_id}
+
+
+def _git_sources(app):
+    return {v["source_url"] for v in app.get("versions", ())
+            if v.get("git") and v.get("source_url")}
+
+
+def _git_update_choices(d, app, by_key, by_git_source):
+    """Offer explicit assets from known repositories, not a guessed installed variant."""
+    # Receipts can identify a source, but should not bypass a user’s IPA choice.
+    key = git_key(d, app) or d.get("git_hints", {}).get(app.get("folder"))
+    source = by_key.get(key)
+    if not source:
+        return []
+    choices = {}
+    for repo in sorted(_git_sources(source)):
+        for candidate in by_git_source.get(repo, ()):
+            key = candidate["key"]
+            for index, v in enumerate(candidate.get("versions", ())):
+                if (v.get("source_url") != repo or not v.get("git")
+                        or v.get("channel", "") not in ("", "stable")
+                        or not newer(v.get("version"), app["version"])):
+                    continue
+                if key in choices and not newer(v["version"], choices[key]["to"]):
+                    continue
+                choices[key] = {"key": key, "version": index, "to": v["version"], "git": True,
+                                "offer": store.offer_id(key, v), "eligible": True,
+                                "name": v.get("asset_name") or candidate.get("name", ""),
+                                "source": v.get("source", "")}
+    return list(choices.values())
+
+
+def git_offer(d, catalog, folder, key, index, offer):
+    """Require the requested update to still be offered for this guest."""
+    if not d:
+        return False
+    for guest in with_updates(d, catalog)["apps"]:
+        if guest.get("folder") != folder:
+            continue
+        update = guest.get("update") or {}
+        return any(v.get("git") and v.get("eligible", True)
+                   and (v.get("key"), v.get("version"), v.get("offer")) == (key, index, offer)
+                   for v in update.get("choices", (update,)))
+    return False
+
+
+def git_key(d, app):
+    return d.get("git_keys", {}).get(app.get("folder"), "")
+
+
+def _altstore_updates(app, candidates):
+    """The standard source's newest offer per track and its best update."""
+    best, choices = None, {}
+    for candidate in candidates:
+        for index, v in enumerate(candidate.get("versions", [])):
+            if v.get("git") or v.get("channel", "") not in ("", "stable"):
+                continue
+            key = candidate["key"]
+            name = v.get("app_name") or candidate.get("name", "")
+            group = (name, v.get("source_url", ""), key)
+            if group in choices and not newer(v.get("version"), choices[group]["to"]):
+                continue
+            option = {"key": key, "version": index, "to": v["version"]}
+            if v.get("offer"):
+                option["offer"] = v["offer"]
+            eligible = newer(v.get("version"), app["version"])
+            choices[group] = dict(option, name=name, source=v.get("source", ""), eligible=eligible)
+            if eligible and (best is None or newer(v.get("version"), best["to"])):
+                best = option
+    choices = list(choices.values())
+    if best and len(choices) > 1 and "offer" in best:
+        best["choices"] = choices
+    return best, choices
+
+
 def with_updates(d, catalog):
-    """The saved apps for the page, each with the newest stable version a
-    source offers when it is newer than LiveContainer's ("update": {key,
-    version (its index), to})."""
+    """Render installed guests and their available updates for My Apps."""
     if not d:
         return None
-    by_id = {}
-    for c in catalog:
-        by_id.setdefault(str(c.get("bundle_id", "")).lower(), []).append(c)
+    by_id, by_key, by_git_source = {}, {}, {}
+    for candidate in catalog:
+        by_id.setdefault(str(candidate.get("bundle_id", "")).casefold(), []).append(candidate)
+        by_key[candidate["key"]] = candidate
+        for repo in _git_sources(candidate):
+            by_git_source.setdefault(repo, []).append(candidate)
+    counts = Counter(app["bundle_id"].casefold() for app in d["apps"])
     apps = []
-    for a in d["apps"]:
-        a = dict(a)
-        best, choices = None, {}
-        for c in by_id.get(a["bundle_id"].lower(), ()):
-            for n, v in enumerate(c.get("versions", [])):
-                if v.get("channel", "") not in ("", "stable"):
-                    continue
-                name = v.get("app_name") or c.get("name", "")
-                group = (name, v.get("source_url", ""), c["key"])
-                if group in choices and not newer(v.get("version"), choices[group]["to"]):
-                    continue
-                option = {"key": c["key"], "version": n, "to": v["version"]}
-                if v.get("offer"):
-                    option["offer"] = v["offer"]
-                eligible = newer(v.get("version"), a["version"])
-                choices[group] = dict(option, name=name, source=v.get("source", ""), eligible=eligible)
-                if eligible and (best is None or newer(v.get("version"), best["to"])):
-                    best = option
-        if best and len(choices) > 1 and "offer" in best:
-            best["choices"] = list(choices.values())
-        a["update"] = best
-        apps.append(a)
+    for app in d["apps"]:
+        bid = app["bundle_id"].casefold()
+        standard, alt_choices = _altstore_updates(app, by_id.get(bid, ()))
+        git_choices = _git_update_choices(d, app, by_key, by_git_source) if counts[bid] == 1 else []
+        if git_choices:
+            # Do not let an AltStore-format match hide the Git assets.
+            candidates = [*git_choices, *(v for v in alt_choices if v["eligible"] and v.get("offer"))]
+            best = candidates[0]
+            for candidate in candidates[1:]:
+                if newer(candidate["to"], best["to"]):
+                    best = candidate
+            update = {**best, "choices": candidates,
+                      "git_variant_picker": True, "variant_unverified": not bool(git_key(d, app))}
+        else:
+            update = standard
+        apps.append(dict(app, update=update))
     return {"apps": apps, "at": d.get("at", 0)}

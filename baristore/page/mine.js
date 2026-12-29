@@ -76,14 +76,18 @@ function lcJit(id, name) { haptic(); act("jit", { bundle_id: id, name, lc: true 
 /** A newer version a source offers, sent through LiveContainer's own install. */
 function lcUpdate(b) {
   const { name, id, offer } = b.dataset;
-  const update = lcAppOf(id)?.update;
+  const app = lcAppOf(id), update = app?.update;
   if (!update || offer !== update.offer) return toast("This version is no longer offered.", true);
-  const send = ({ key, version, offer }) => actShown("lc_install", { key, version, offer, name });
+  const send = ({ key, version, offer, git }) => git
+    ? actWithPip("lc", "lc_git_update", { key, version, offer, folder: app.folder, bundle_id: id })
+    : actShown("lc_install", { key, version, offer, name });
   const list = update.choices;
   if (!list) return send(update);
-  ask({ title: t("Choose a version"), message: name, picks: list.map((v) => () => send(v)),
+  const message = update.git_variant_picker
+    ? t("Choose an IPA or source for this update. LiveContainer may not know which IPA variant is installed.") : name;
+  ask({ title: t(update.git_variant_picker ? "Choose an IPA" : "Choose a version"), message, picks: list.map((v) => () => send(v)),
     html: `<div class="signers">${list.map((v, i) => `<button class="signer" onclick="picked(${i})" ${v.eligible ? "" : "disabled"}>
-      <div class="grow"><div class="b" dir="auto">${esc(v.name)} · ${ver(v.to)}</div>
+      <div class="grow"><div class="b" dir="auto" style="overflow-wrap:anywhere">${esc(v.name)} · ${ver(v.to)}</div>
       <div class="muted small" dir="auto">${esc(v.source)}</div></div></button>`).join("")}</div>` });
 }
 /** Update: on the app's page in words, in the list a circular arrow beside JIT (owner, 1.4.3: in words it left no
@@ -166,7 +170,7 @@ VIEWS.lcapp = (p) => {
       </div></div></div>
     ${a.update ? `${lab(t("Update"))}<div class="card"><div class="li"><div class="grow"><div class="b" style="color:var(--acc)">${ver(a.update.to)}</div>
       <div class="muted small">${t("Now {0}", ver(a.version || "?"))}</div></div>${lcUpdateBtn(a, false)}</div></div>
-      ${foot(t("LiveContainer downloads and installs it."))}` : ""}
+      ${a.update.git ? "" : foot(t("LiveContainer downloads and installs it."))}` : ""}
     ${lab("JIT")}<div class="card">${jitScriptRow("lc:" + a.bundle_id, auto)}</div>
     ${foot(t("Automatic: the script LiveContainer keeps for the app, else Universal, which answers what the app asks through LiveContainer."))}
     ${lab(t("Shortcut"))}<div class="card"><div class="li"><div class="cmd" style="flex:1;margin:0"><code>${esc(command)}</code>

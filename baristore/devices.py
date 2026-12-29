@@ -538,11 +538,10 @@ def asked_by(app, mid):
 
 
 def install_file(app, d, path, opts=None, signer="", review=None, url=""):
-    from . import icons, modules
+    from . import modules
     info = bundle.peek(path)
     plan = modules.approved(app.modules, review, info.id)
-    e = install.Installed(original_id=info.id, name=info.name, version=info.version, ipa_path=path,
-                          icon_url=icons.ipa_icon_url(path), source_url=url)
+    e = app.received_ipa_entry(path, info, url)
     return install_on(app, d, e, opts or install.Options(main_profile=True), signer, plan)
 
 
@@ -559,9 +558,14 @@ def install_version(app, d, key, index, expected, opts, signer="", review=None):
     v = modules.release_of(plan, v)
     path = modules.private_download(app, key, v) if v.get("account") else app.fetch(v)
     info = bundle.peek(path)
-    if (plan or entry.get("module")) and not modules.same(info.id, entry["bundle_id"]):
+    if v.get("git"):
+        if any(e.store_key == key and info.id != (e.ipa_id or e.original_id) for e in d.apps()):
+            raise DeviceError("The IPA is another app: %s." % info.id)
+        plan = modules.approved(app.modules, review, info.id, origin)
+    elif (plan or entry.get("module")) and not modules.same(info.id, entry["bundle_id"]):
         raise DeviceError("The IPA is another app: %s." % info.id)
     e = install.Installed(original_id=info.id, name=v.get("app_name") or entry["name"], version=v["version"],
                           ipa_path=path, icon_url=store.as_shown(entry, v)["icon"], store_key=entry["key"], origin=v["source_url"],
-                          channel=v["channel"], source_url=v["url"], version_date=v.get("date", ""))
+                          channel=v["channel"], source_url=v["url"], version_date=v.get("date", ""),
+                          git_sha256=v["sha256"] if v.get("git") else "")
     return install_on(app, d, e, opts, signer, plan)

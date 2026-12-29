@@ -22,7 +22,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import REPOSITORY, VERSION, http, state
+from . import REPOSITORY, VERSION, git_sources, http, state
 from .log import line as log
 
 # BariStore's own AltSource (owner, 1.4.3: GitHub's API refused the store at
@@ -85,6 +85,9 @@ def address(url):
     GitHub owner and repository, GitHub's raw, blob and refs/heads forms of
     one file) is the same source."""
     u = url.strip()
+    repo = git_sources.repository(u)
+    if repo:
+        return repo.host + "/" + repo.slug
     scheme, sep, rest = u.partition("://")
     if not sep:
         rest = u
@@ -517,10 +520,26 @@ def why(e):
     return "It could not be reached."
 
 
+def read_git(repo, tag="", c=None):
+    """Read public release metadata without sending install or signing credentials."""
+    try:
+        result = git_sources.release(c or client(public=True), repo, tag)
+    except git_sources.GitSourceError as e:
+        raise SourceError(str(e)) from e
+    except http.HttpError as e:
+        log("store: %s: %s" % (repo.url, e))
+        raise SourceError(why(e)) from e
+    result["at"] = time.time()
+    return result
+
+
 def read_source(url, c=None):
     """Fetches and reads one source: {"name", "identifier", "apps", "news"},
     or SourceError. One that does not answer, or is no AltSource, is no
     source (M2, E9). Named as it names itself."""
+    repo = git_sources.repository(url)
+    if repo:
+        return read_git(repo, c=c)
     try:
         r = get(c or client(), url, "application/json")
         if not r.ok:
@@ -731,6 +750,8 @@ def add(url, c=None, read=None):
     if have is not None:
         raise SourceError("You have this source already: %s." % have["name"])
     read = read or read_source(url, c)
+    if git_sources.repository(url):
+        url = read["url"]
 
     def join(listed):
         same = listed_as(listed, url) or next((x for x in listed if read["identifier"]
@@ -991,6 +1012,8 @@ def download(v, progress):
     published SHA-256 if any, and the end of a zip. A source's `size` only
     shows progress: some sources' are wrong (issue #23: 160000000 for an IPA
     of 143420947 bytes, refused as "download incomplete" by 1.3.3)."""
+    if v.get("git") and v["sha256"] and git_sources.digest(v["sha256"]) == "invalid":
+        raise RuntimeError(git_sources.BAD_DIGEST)
     d = state.path("ipas")
     os.makedirs(d, exist_ok=True)
     path = cache_path(v)

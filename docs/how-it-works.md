@@ -312,13 +312,39 @@ A free Apple ID's profiles last 7 days. **Refresh all** (My Apps, `baristore ref
   Not refreshed: X (why)." Apps signed with a certificate need no refresh (they last as long as its profile) and
   are counted apart.
 
+## Git release sources
+
+BariStore can read public GitHub and GitLab releases. Paste a project URL in **Options › Sources**
+to track it, or in **Add IPA › From a link** to choose a release asset without saving the source.
+A direct IPA link from either host offers **Add to Sources** before installation. Other links and
+AltStore sources keep their existing flows. Optional API tokens live in the device’s Keychain;
+they are sent only to the corresponding metadata API and are not included with IPA downloads.
+
+The catalog distinguishes variants by repository and IPA filename. When only a numeric release tag
+inside the filename changes, a unique match keeps its identity; platform and variant suffixes remain
+distinct. An installed copy records the IPA’s actual bundle ID and Git variant. BariStore checks that bundle ID on updates and verifies a
+published SHA-256 before opening the IPA; it asks before using a release without a checksum, and
+rejects an invalid or mismatched checksum. No updates start without a tap.
+
+Under **My Apps › In LiveContainer**, a LiveContainer receipt or a previous verified transfer can
+help BariStore find a Git repository for an installed bundle ID. A transfer is not proof of an
+installation and never selects the installed variant. If Git updates are available, **Update** asks
+which IPA to send and also shows any available AltStore-format update for the same app. Before
+sending a Git update, BariStore rechecks the downloaded bundle ID, version, and installed target.
+The standard LiveContainer handoff may show Picture in Picture. AltStore-only updates are unchanged.
+
+For maintainers: `git_sources.py` converts provider metadata to catalog entries, `git_tokens.py`
+owns credential storage, and `lcapps.py` matches receipts and offers explicit Git update choices. `app.py` uses
+those helpers in the existing download and install tasks. Browsing groups variants by source,
+but installs and updates keep a separate key for each variant.
+
 ## Sources, updates and other apps
 
-- **Sources** are AltStore-format JSON files, beta tracks included. BariStore's own source (the `altsource`
+- **AltStore sources** are AltStore-format JSON files, beta tracks included. BariStore's own source (the `altsource`
   branch's `apps.json`, made again every hour by GitHub Actions from the projects' GitHub releases, so the store
   never asks GitHub's API) has LiveContainer and its copies, SideStore, AltStore, the apps without a source of
   their own, and BariStore's news. Icons and screenshots are made small (Pillow) and kept.
-- **Options › Sources:** add one (it is read first: one that does not answer or is no AltSource is not added),
+- **Options › Sources:** add one (it is read first so invalid sources are not added),
   import up to 500 at once (pasted, or a TXT or JSON file; each read first), export them as a list, drag them into
   your order, swipe one to turn it off (kept, not read, its apps hidden) or remove it,
   and add the suggested ones again. When a-Shell cannot reach the internet at all, Sources and Featured say so

@@ -9,7 +9,7 @@ function categoryName(c) { return c === "all" ? t("All apps") : t(CATEGORIES.fin
 const appOf = (key) => catalogApps().find((a) => a.key === key);
 function matches(a, q) {
   q = (q || "").trim().toLowerCase();
-  return !q || [a.name, a.developer, a.subtitle, a.bundle_id, ...a.versions.map((v) => v.app_name),
+  return !q || [a.name, a.developer, a.subtitle, a.bundle_id, ...a.versions.flatMap((v) => [v.app_name, v.git ? v.source : "", v.asset_name]),
     ...Object.values(a.by_source || {}).flatMap((f) => [f.name, f.developer, f.subtitle])]
     .some((x) => (x || "").toLowerCase().includes(q));
 }
@@ -17,13 +17,61 @@ function matches(a, q) {
  *  the name, developer, subtitle, description, icon, tint, screenshots and category that version's source gives,
  *  each the app's own where that source gives none (store.py, as_shown). */
 function asShown(a, i) {
-  if (!a.by_source) return a;
-  const said = a.by_source[a.versions[i ?? defaultVersion(a)]?.source_url];
+  const v = a.versions[i ?? defaultVersion(a)];
+  // Git cache entries from older builds may still name the app after the IPA.
+  if (v?.git && v.source) return { ...a, name: v.source };
+  const said = a.by_source?.[v?.source_url];
   if (!said) return a;
   const out = { ...a };
   for (const [k, x] of Object.entries(said)) if (Array.isArray(x) ? x.length : x) out[k] = x;
   return out;
 }
+// Catalog entries and install receipts remain per IPA; only browsing groups them.
+const gitGroup = (v) => v?.git ? v.source_url || "" : "";
+const installedGitVariant = (a) => (S.installed || []).find((e) => e.store_key === a.key);
+const updateBadge = () => `<span class="get">${t("Update")}</span>`;
+let gitGroupCache;
+function gitOffers(url) {
+  if (!url) return [];
+  if (!gitGroupCache || gitGroupCache.apps !== C.apps) {
+    const sources = new Map();
+    for (const a of C.apps) for (const [i, v] of a.versions.entries()) {
+      const key = gitGroup(v);
+      if (!key) continue;
+      if (!sources.has(key)) sources.set(key, []);
+      sources.get(key).push({ a, i });
+    }
+    gitGroupCache = { apps: C.apps, sources };
+  }
+  return gitGroupCache.sources.get(url) || [];
+}
+function groupGitRows(list, version = (a) => a.versions[defaultVersion(a)]) {
+  const seen = new Set();
+  return list.filter((row) => {
+    const key = gitGroup(version(row));
+    if (!key) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function openStoreRow(key, i, group) {
+  if (group) push({ kind: "git_variants", url: group });
+  else openApp(key, i);
+}
+VIEWS.git_variants = (p) => {
+  const choices = gitOffers(p.url);
+  if (!choices.length) return pageHtml(t("Choose an IPA"), `<div class="empty">${t("No apps.")}</div>`);
+  const { a, i } = choices[0], app = asShown(a, i), desc = shortText(app);
+  const rows = choices.slice().sort((x, y) => Number(!!gitUpdate(y.a, y.i)) - Number(!!gitUpdate(x.a, x.i)))
+    .map(({ a, i }) => {
+      const v = a.versions[i], installed = installedGitVariant(a);
+      return lockup(a, { i, exact: true, name: v.asset_name || asShown(a, i).name,
+        sub: [v.version, installed ? t("Installed {0}", installed.version) : ""].filter(Boolean).join(" · ") });
+    }).join("");
+  return pageHtml(app.name, (desc ? `<p class="foot" dir="auto">${esc(desc)}</p>` : "")
+    + lab(t("Choose an IPA") + " · " + choices.length) + `<div class="card git-variants">${rows}</div>`);
+};
 const byShownName = (a, b) => asShown(a).name.localeCompare(asShown(b).name);
 /** BariStore's installs of a store app: from its own catalog entry, or added by hand with its identifier. */
 function copyOf(i, a) { if(a.module)return !!a.bundle_id && (i.ipa_id||i.original_id)===a.bundle_id; return i.store_key ? i.store_key === a.key : i.original_id === a.bundle_id; }
@@ -37,16 +85,23 @@ function shortText(a) {
 }
 /** Screenshots come shrunk from BariStore (full-size ones would fill the page's memory). */
 function shotUrl(u, size) { return "icon?s=" + size + "&u=" + encodeURIComponent(u); }
-function appMark(a) {
+const gitUpdate = (a, i) => a.versions[i]?.git && (S.updates || []).find((u) => u.offer === a.versions[i].offer);
+function appMark(a, i) {
+  if (gitUpdate(a, i)) return updateBadge();
   return isInstalled(a) ? `<span class="good" role="img" aria-label="${t("Installed")}">${ic("check")}</span>` : chev();
 }
 /** The whole row opens the app's page. */
-function lockup(a, { i = "", name = "", sub = "" } = {}) {
-  const s = asShown(a, i === "" ? undefined : +i);
-  return `<button class="lock" data-key="${esc(a.key)}" data-i="${i}"
-    onclick="openApp(this.dataset.key, this.dataset.i)">${iconHtml(s)}
-    <div class="grow"><div class="nm ell" dir="auto">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || shortText(s) || s.developer || "")}</div></div>
-    ${appMark(a)}</button>`;
+function lockup(a, { i = "", name = "", sub = "", exact = false } = {}) {
+  const n = i === "" ? defaultVersion(a) : +i;
+  const s = asShown(a, n);
+  const source = exact ? "" : gitGroup(a.versions[n]);
+  const offers = gitOffers(source);
+  const group = offers.length > 1 ? source : "";
+  const mark = group ? (offers.some(({ a, i }) => gitUpdate(a, i)) ? updateBadge() : chev()) : appMark(a, n);
+  return `<button class="lock" data-key="${esc(group || a.key)}" data-app="${esc(a.key)}" data-i="${i}" data-group="${esc(group)}"
+    onclick="openStoreRow(this.dataset.app, this.dataset.i, this.dataset.group)">${iconHtml(s)}
+    <div class="grow"><div class="nm ${exact ? "address" : "ell"}" dir="${exact ? "ltr" : "auto"}">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || shortText(s) || s.developer || "")}</div></div>
+    ${mark}</button>`;
 }
 /** A list shows a batch at a time: the next one when its end comes near (scrolling). */
 const BATCH = 30;
@@ -75,7 +130,7 @@ function tintOf(a) {
 const notInstalled = () => catalogApps().filter((a) => !isInstalled(a));
 const newest = (a) => a.versions.reduce((d, v) => String(v.date || "") > d ? String(v.date || "") : d, "");
 VIEWS.home_featured = () => {
-  const apps = notInstalled();
+  const apps = groupGitRows(notInstalled());
   const hero = apps.filter((a) => a.recommended);
   // News is here (owner, 1.4.0-alpha.2: off the tab bar), with a dot while some is not seen yet.
   const head = `<div class="large"><h1>${t("Featured")}</h1>
@@ -109,7 +164,7 @@ VIEWS.home_featured = () => {
   // The errors of the fetch that ended, not while a new one runs; no source's address found: one warning (issue 60).
   const errors = S.refreshing ? [] : C.sources.filter((s) => s.error);
   return head + carousel + shelves
-    + `<div class="card ics" style="margin-top:26px">${navRow("push({kind:'category',cat:'all'})", sq("grid", COLOURS.brand), t("All apps"), catalogApps().length)}</div>
+    + `<div class="card ics" style="margin-top:26px">${navRow("push({kind:'category',cat:'all'})", sq("grid", COLOURS.brand), t("All apps"), groupGitRows(catalogApps()).length)}</div>
     ${S.refreshing ? foot(t("updating…")) : ""}
     ${errors.length ? `<div class="notice">${offlineNow() ? offlineText() : errors.map((s) => `${esc(s.name)}: ${esc(tr(s.error))}`).join("<br>")}</div>` : ""}`;
 };
@@ -139,7 +194,7 @@ function setStatusFilter(filter) {
 }
 const filteredApps = (p) => p.filter ? catalogApps().filter((a) => isInstalled(a) === (p.filter === 2)) : catalogApps();
 VIEWS.category = (p) => {
-  const list = filteredApps(p).filter((a) => p.cat === "all" || categoryOf(a) === p.cat).sort(byShownName);
+  const list = groupGitRows(filteredApps(p).filter((a) => p.cat === "all" || categoryOf(a) === p.cat)).sort(byShownName);
   return pageHtml(categoryName(p.cat), `${statusFilter(p)}<div class="foot" style="padding-top:0">${plural(list.length, "app")}</div>
     <div class="card" style="margin-top:12px">${list.length ? batched(list, p, (a) => lockup(a)) : `<div class="empty">${t("No apps.")}</div>`}</div>`);
 };
@@ -148,7 +203,7 @@ OPEN.search = (p) => { p.q = p.q || ""; if (booted) setTimeout(() => { if (cur()
 function searchResults(p) {
   const q = (p.q || "").trim();
   if (!q) return `<div class="empty">${t("Search by name, developer or identifier.")}</div>`;
-  const list = filteredApps(p).filter((a) => matches(a, q)).sort(byShownName);
+  const list = groupGitRows(filteredApps(p).filter((a) => matches(a, q))).sort(byShownName);
   return statusFilter(p) + (list.length ? `<div class="card">${batched(list, p, (a) => lockup(a))}</div>` : `<div class="empty">${t("No apps match.")}<div class="btns"><button class="btn sec" onclick="push({kind:'sources'})">${t("Add a source")}</button></div></div>`);
 }
 VIEWS.search = (p) => navBar() + `<h1 class="ptitle">${t("Search")}</h1>
@@ -500,6 +555,7 @@ function lcOnDevice() {
 function hasLiveContainer(app) { return !app?.versions?.some(v=>v.account) && !isLc(app?.bundle_id) && lcOnDevice(); }
 /** The install button: Update or Install again when the new build goes over an installed one. */
 function installLabel(app, version, opts) {
+  if (cur().kind === "app" && gitUpdate(app, cur().v)) return t("Update");
   if (hasLiveContainer(app)) return t("Install on device");
   const c = idChoice(app, opts);
   if (!c?.replace) return t("Install");
@@ -569,10 +625,11 @@ VIEWS.app = (p) => {
   const shots = appShots(a);
   const ext = info?.state === "ok" ? (info.extensions ? String(info.extensions) : t("None")) : info?.state === "loading" ? "…" : "—";
   const desc = plain(tr(a.description || "")), notes = plain(v?.notes, v?.version);
-  return installBar(a, p, v?.version) + installHead(a, p, { title: v?.app_name || a.name, sub: a.developer || shortText(a), version: v?.version, lc: "installToLc()" })
+  const installed = v.git ? installedGitVariant(a) : installedOf(idChoice(a, p.opts)?.id);
+  return installBar(a, p, v?.version) + installHead(a, p, { title: (v.git ? a.name : v.app_name) || a.name, sub: a.developer || shortText(a), version: v.version, lc: "installToLc()" })
     + (v?.warning ? `<div class="notice">${esc(tr(v.warning))}</div>` : "")
     + (tooOld(v?.min_os) ? `<div class="notice bad">${t("This version needs iOS {0}; this device has {1}.", esc(v.min_os), esc(S.ios))}</div>` : "")
-    + `<div class="facts">${versionFact(v.version || "—", installedOf(idChoice(a, p.opts)?.id)?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
+    + `<div class="facts">${versionFact(v.version || "—", installed?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
       ${factBox(t("Extensions"), ext)}${factBox(a.module?t("Module"):t("Source"), v?.source || "")}</div>`
     + (a.versions.length > 1 ? versionPicker(a, p, v) : "")
     + (shots.length ? `<div class="shots">${shots.map((u, i) => `<button class="pic${shownPics.has(u) ? "" : " loading"}" aria-label="${t("Screenshots")}" onclick="openViewer(${i})">${pic(u, true)}</button>`).join("")}</div>` : "")
@@ -598,7 +655,10 @@ function installOpts(app, p) {
            reuse_extensions: !!(o.reuse_extensions && extensionsToo(c, p)?.ok) };
 }
 function install() {
-  const p = cur(), a = pageApp(p), o = a && installOpts(a, p);
+  const p = cur(), a = pageApp(p);
+  const update = a && gitUpdate(a, p.v);
+  if (update) return actShown("update_app", { bundle_id: update.bundle_id, name: update.name, offer: update.offer });
+  const o = a && installOpts(a, p);
   if (!o) return;
   const { offer, v: version } = p;
   reviewInstall(a, o, async (signer) => {
@@ -641,7 +701,8 @@ function installToLc() {
   const { offer, v: version } = p;
   reviewShared(a, (more) => {
     const args = { key: a.key, version, offer, name: a.name, ...more };
-    if (more.processors) actWithPip("lc", "lc_install", args); else actShown("lc_install", args);
+    if (more.processors || a.versions[version]?.git) actWithPip("lc", "lc_install", args);
+    else actShown("lc_install", args);
   });
 }
 
@@ -653,6 +714,7 @@ VIEWS.addipa = (p) => pageHtml(t("Add IPA"), `<div class="card ics">${navRow("pi
       placeholder="https://example.org/app.ipa" value="${esc(p.url || "")}" oninput="cur().url = this.value"
       onkeydown="if(event.key==='Enter')fetchIpa(this.value)">
       <button class="get fill" onclick="fetchIpa($('#ipaurl').value)">${t("Download")}</button></div>
+    ${foot(t("Paste an IPA link or a public GitHub or GitLab repository URL."))}
     ${foot(t("BariStore downloads it and shows the app before anything is installed."))}`);
 /** The download is a task: its square shows how far it is and has Cancel; once done, the app's page opens. */
 async function fetchIpa(url) {
@@ -744,6 +806,8 @@ VIEWS.local = (p) => {
   return installBar(app, p, ipa.version) + installHead({ ...ipa, ...app }, p, { title: ipa.name, sub: ipa.bundle_id, version: ipa.version, lc: "installLocalToLc()" })
     + `<div class="facts">${versionFact(ipa.version || "—")}${factBox(t("Size"), Math.round(ipa.size / 1e6) + " MB")}
       ${factBox(t("Extensions"), info?.extensions ? String(info.extensions) : t("None"))}</div>`
+    + (ipa.git_source && !C.sources.some((s) => s.url === ipa.git_source)
+      ? `<div class="card"><button class="li tap" data-url="${esc(ipa.git_source)}" ${p.adding ? "disabled" : ""} onclick="addSource(this.dataset.url)"><span class="grow t center">${t("Add to Sources")}</span></button></div>` : "")
     + advanced(ipa, p);
 };
 function installLocal() {

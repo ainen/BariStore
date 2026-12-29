@@ -166,7 +166,7 @@ async function actWithPip(kind, action, extra) {
   if (!r.ok) { stopPip(); toast(r.message, true); }
   return r;
 }
-const PIP_ACTIONS = { pair: "pair", lc_install_local: "lc" };
+const PIP_ACTIONS = { pair: "pair", lc_install_local: "lc", lc_git_update: "lc" };
 function startPairing() { actWithPip("pair", "pair"); }
 
 // ---------------------------------------------------------------- what floats over the page

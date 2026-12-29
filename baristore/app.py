@@ -10,7 +10,7 @@ import traceback
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
-from . import VERSION, accounts, ashell, devices, enterprise, held, home, http, install, lcapps, libraries, links, state, store, texts
+from . import VERSION, accounts, ashell, devices, enterprise, git_sources, held, home, http, install, lcapps, libraries, links, state, store, texts
 from .apple import anisette, gsa, portal as portal_mod
 from .device import jit, jsjit, mounter, services, session as session_mod, watch
 from .device.tcp import TcpError
@@ -326,6 +326,7 @@ class App:
         self.proxy_tries = 0                    # how many proxies were tried or turned off (_use_proxy)
         self.tasks = 0                          # how many have started (quiet)
         self.pending_records = {}
+        self.git_downloads = {}  # Direct-download receipts keyed by local IPA path.
         self.program = None             # the module's program at work (programs.run)
         state.account = accounts.chosen()
         self.i = self._fresh_inner()
@@ -1864,8 +1865,24 @@ class App:
             self.progress(text, pct)
         return show
 
+    def check_git_digest(self, version):
+        if not version.get("git"):
+            return
+        digest = version["sha256"]
+        if digest == "invalid":
+            raise TaskError(git_sources.BAD_DIGEST)
+        if not digest and self.ask("choice", "SHA-256", git_sources.NO_DIGEST, ["Continue", "Cancel"]) != "Continue":
+            raise Cancelled()
+
+    @staticmethod
+    def verify_git_download(path, version):
+        digest = version["sha256"]
+        if digest and store.file_sha256(path) != digest:
+            raise TaskError("The download does not match its published SHA-256.")
+
     def fetch(self, v):
         """A version's IPA downloaded (the internet first: `online`)."""
+        self.check_git_digest(v)
         self.online()
         return store.download(v, self.downloading())
 
@@ -1903,15 +1920,24 @@ class App:
             ipa_path = self.fetch(v)
         self.selected(key, index, expected)
         log("install: downloaded in %.1f s" % (time.monotonic() - started))
-        if entry.get("module") or plan:
+        if (entry.get("module") or plan) and not v.get("git"):
             # Modules know the app by its identifier: the one its source names must be the one that came.
             original = bundle.peek(ipa_path).id
             if not v.get("copy") and not modules.same(original, entry["bundle_id"]):
                 raise TaskError("The IPA is another app: %s." % original)
-        e = Installed(original_id=entry["bundle_id"], name=v.get("app_name") or entry["name"], version=v["version"],
+        if v.get("git"):
+            original = bundle.peek(ipa_path).id
+            self.match_git_app(entry["key"], original)
+            if plan and plan["original"] and not modules.same(original, plan["original"]):
+                raise TaskError("The IPA is another app: %s." % original)
+            modules.approved(self.modules, review, original, origin)
+        else:
+            original = entry["bundle_id"]
+        e = Installed(original_id=original, name=v.get("app_name") or entry["name"], version=v["version"],
                       source_url="" if entry.get("module") and v.get("sha256") else v["url"],
                       ipa_path=ipa_path, icon_url=store.as_shown(entry, v)["icon"], store_key=entry["key"], origin=v["source_url"],
-                      channel=v["channel"], version_date=v.get("date", ""))
+                      channel=v["channel"], version_date=v.get("date", ""),
+                      git_sha256=v["sha256"] if v.get("git") else "")
         opts = opts.but(copy=v.get("copy") or "")
         reuse = replacing(e, reuse)
         opts = self.with_modules(plan, e, opts)
@@ -1934,6 +1960,52 @@ class App:
         if os.path.dirname(os.path.abspath(path)) != os.path.abspath(state.path("ipas")):
             raise TaskError("That file is not one BariStore received.")
 
+    def match_git_app(self, key, original):
+        """A Git release lacks a bundle ID. An existing receipt pins the variant's real ID."""
+        if any(e.store_key == key and original != (e.ipa_id or e.original_id) for e in install.installed()):
+            raise TaskError("The IPA is another app: %s." % original)
+
+    def choose_git_asset(self, apps):
+        choices = {a["versions"][0]["asset_name"]: a for a in apps}
+        if len(choices) == 1:
+            return next(iter(choices.values()))
+        selected = self.ask("choice", "Choose an IPA", "Select the IPA to download.", [*choices, "Cancel"])
+        if selected not in choices:
+            raise Cancelled()
+        return choices[selected]
+
+    def git_link(self, url):
+        """Select an IPA from a repository or look up an exact download URL."""
+        repo = git_sources.repository(url)
+        if repo:
+            try:
+                source = store.read_git(repo)
+            except store.SourceError as e:
+                raise TaskError(str(e)) from e
+            picked = self.choose_git_asset(source["apps"])
+            return dict(picked["versions"][0], key=picked["key"])
+
+        try:
+            direct = git_sources.resolved_direct(store.client(public=True), url)
+        except (http.HttpError, git_sources.GitSourceError):
+            return None
+        if not direct:
+            return None
+        try:
+            source = store.read_git(direct.repo, direct.tag)
+        except store.SourceError:
+            source = {"apps": []}
+        for app in source["apps"]:
+            version = app["versions"][0]
+            if version["url"] == url:
+                return dict(version, key=app["key"])
+
+        # An exact IPA link remains usable when a release does not list it.
+        # The caller still prompts before downloading without a checksum.
+        return {"url": url, "version": direct.tag, "date": "", "sha256": "",
+                "source_url": direct.repo.url, "git": direct.repo.provider,
+                "key": "", "filename": direct.filename}
+
     def fetch_ipa(self, url):
         """Add IPA from an address (feature 8, a link's `ipa`): downloaded
         into ipas/ as the page's upload is, a piece at a time, Cancel heard
@@ -1941,6 +2013,10 @@ class App:
         it before anything is installed."""
         from . import icons
         self.online()
+        git = self.git_link(url)
+        if git:
+            self.check_git_digest(git)
+            url = git["url"]
         self.step("Downloading the IPA")
         d = state.path("ipas")
         os.makedirs(d, exist_ok=True)
@@ -1948,7 +2024,7 @@ class App:
         show, done = self.downloading(), 0
         try:
             try:
-                r = store.get(store.client(url), url, "*/*")
+                r = store.get(store.client(url, public=bool(git)), url, "*/*")
                 if not r.ok:
                     r.close()
                     raise TaskError("It answered HTTP %d." % r.status)
@@ -1973,7 +2049,15 @@ class App:
                 raise TaskError(store.why(e))
             if total and done != total:
                 raise TaskError("The download broke off (%d of %d MB)." % (done // 1000000, total // 1000000))
+            if git:
+                self.verify_git_download(path, git)
             info = bundle.peek(path)
+            if git:
+                if not git["key"]:
+                    direct = git_sources.DirectIPA(git_sources.repository(git["source_url"]),
+                                                   git["filename"], git["version"])
+                    git["key"] = git_sources.file_key(direct, info.version)
+                self.match_git_app(git["key"], info.id)
         except BaseException:
             try:
                 os.remove(path)
@@ -1987,20 +2071,41 @@ class App:
                                "version": info.version, "size": done, "icon_url": icons.ipa_icon_url(path),
                                "info": {"extensions": info.extensions, "removable": info.removable,
                                         "watch": info.watch}}
+            if git:
+                self.i["added"]["git_source"] = git["source_url"]
+                self.git_downloads[path] = git
+                if len(self.git_downloads) > 16:
+                    del self.git_downloads[next(iter(self.git_downloads))]
         return "%s %s" % (info.name, info.version)
+
+    def git_receipt_for_path(self, path, original):
+        """Recheck the server-side association when a prepared IPA is installed."""
+        with self.lock:
+            git = self.git_downloads.get(path)
+        if git:
+            self.match_git_app(git["key"], original)
+            self.verify_git_download(path, git)
+        return git or {}
+
+    def received_ipa_entry(self, path, info, url=""):
+        """Build the same record for an added IPA on this or another device."""
+        from . import icons
+        git = self.git_receipt_for_path(path, info.id)
+        return Installed(original_id=info.id, name=info.name, version=git.get("version") or info.version,
+                         ipa_path=path, icon_url=icons.ipa_icon_url(path), source_url=git.get("url", url),
+                         store_key=git.get("key", ""), origin=git.get("source_url", ""),
+                         version_date=git.get("date", ""), git_sha256=git.get("sha256", ""))
 
     def install_local(self, path, opts, reuse, signer="", url="", review=None):
         """Installs an IPA the user picked (sent by the page into ipas/), or
         downloaded from `url` (kept: a refresh after its file was cleared
         downloads it again)."""
-        from . import icons
-        self._received(path)
         from . import modules
+        self._received(path)
         info = bundle.peek(path)
         plan = modules.approved(self.modules, review, info.id)
         job = self.job("none" if plan and plan["changes"].get("keep_signature") else signer, download=True)
-        e = Installed(original_id=info.id, name=info.name, version=info.version, ipa_path=path,
-                      icon_url=icons.ipa_icon_url(path), source_url=url)
+        e = self.received_ipa_entry(path, info, url)
         reuse = replacing(e, reuse)
         opts = self.with_modules(plan, e, opts)
         done = self.sign_and_install(job, e.ipa_path, opts, reuse, e)
@@ -2678,6 +2783,8 @@ class App:
             raise TaskError(MISSING_IPA)
         v = listed or {"source": "", "source_url": "", "channel": "", "version": e.version, "date": "",
                        "url": e.source_url, "size": 0, "sha256": "", "min_os": "", "notes": "", "warning": ""}
+        if e.store_key.startswith("git:"):
+            v = {**v, "git": True, "public": True, "sha256": e.git_sha256}
         log("refresh: %s: its stored IPA was cleared: %s %s again from %s" % (
             e.name, e.ipa_version or e.version, "as listed" if listed else "from where it came", v["url"]))
         try:
@@ -2798,8 +2905,13 @@ class App:
         current = self.offer(e)
         if current is None or store.offer_id(current[0], current[2]) != token:
             raise TaskError("This version is no longer offered.")
+        if v.get("git"):
+            got = bundle.peek(path).id
+            if got != (e.ipa_id or e.original_id):
+                raise TaskError("The IPA is another app: %s." % got)
         old, e.ipa_path = e.ipa_path, path
         e.version, e.source_url, e.version_date = v["version"], v["url"], v.get("date", "")
+        e.git_sha256 = v.get("sha256", "") if v.get("git") else ""
         opts = self.with_modules(plan, e, e.signing_options()) if plan else e.signing_options()
 
         def drop_old():
@@ -2949,10 +3061,12 @@ class App:
         log("livecontainer: given certificate …%s" % cert.serial[-6:])
         return True
 
+    LC_NOT_OPENED = ("LiveContainer did not open. Is it installed and trusted "
+                     "(Settings › General › VPN & Device Management)?")
+
     def open_livecontainer(self, url):
         if not self.open_app(url):
-            raise TaskError("LiveContainer did not open. Is it installed and trusted (Settings › General › VPN & Device "
-                            "Management)?")
+            raise TaskError(self.LC_NOT_OPENED)
 
     def lc_install(self, key, index, expected=None, review=None):
         """Install to LiveContainer, for an app from a source. An app from one
@@ -2972,6 +3086,13 @@ class App:
         if plan:
             # LiveContainer gets the changed IPA from BariStore: the one its source has is not it.
             return self.lc_send(modules.for_elsewhere(self, plan, self.fetch(modules.release_of(plan, v))))
+        if v.get("git"):
+            # The upstream LiveContainer may not accept Git sources. Send
+            # the already-checked IPA rather than forwarding an unverified URL.
+            path = self.fetch(v)
+            self.selected(key, index, expected)
+            self.match_git_app(key, bundle.peek(path).id)
+            return self.lc_git_send(path, key)
         source = next((s for s in store.sources() if s["url"] == v["source_url"]), None)
         listed = None
         if source:
@@ -2992,6 +3113,39 @@ class App:
         self.step("Opening LiveContainer")
         self.open_livecontainer("livecontainer://install?url=" + urllib.parse.quote(v["url"], safe=""))
         return "LiveContainer downloads and installs %s." % app["name"]
+
+    def lc_git_target(self, folder, bundle_id):
+        d = self.load_lc_apps()
+        matches = [a for a in d["apps"] if a["bundle_id"].casefold() == bundle_id.casefold()]
+        if len(matches) != 1 or matches[0]["folder"] != folder:
+            raise TaskError("Could not find a single matching copy in LiveContainer.")
+        return d, matches[0]
+
+    def lc_git_update(self, key, index, expected, folder, bundle_id):
+        """Prepare a newer IPA, then recheck the LiveContainer target before sending."""
+        _, v = self.selected(key, index, expected)
+        if not v.get("git"):
+            raise TaskError("This version is no longer offered.")
+        d, target = self.lc_git_target(folder, bundle_id)
+        with self.lock:
+            catalog = self.i["catalog"]
+        if not lcapps.git_offer(d, catalog, folder, key, index, expected):
+            raise TaskError("This version is no longer offered.")
+        path = self.fetch(v)
+        self.step("Verifying the app")
+        install.fits(path, {})
+        info = bundle.peek(path)
+        if info.id.casefold() != target["bundle_id"].casefold():
+            raise TaskError("The IPA is another app: %s." % info.id)
+        self.selected(key, index, expected)
+        after, fresh = self.lc_git_target(folder, bundle_id)
+        with self.lock:
+            catalog = self.i["catalog"]
+        if after["lc"] != d["lc"] or not lcapps.git_offer(after, catalog, folder, key, index, expected):
+            raise TaskError("This version is no longer offered.")
+        if not lcapps.newer(info.version or info.build, fresh["version"]):
+            raise TaskError("This version is no longer offered.")
+        return self.lc_git_send(path, key, host=after["lc"])
 
     def lc_id(self, s):
         """LiveContainer's identifier on the device (the first one: its copies
@@ -3034,8 +3188,30 @@ class App:
         from . import modules
         self._received(path)
         install.fits(path, {})
-        plan = modules.approved(self.modules, review, bundle.peek(path).id)
-        return self.lc_send(modules.for_elsewhere(self, plan, path) if plan else path)
+        original = bundle.peek(path).id
+        git = self.git_receipt_for_path(path, original)
+        plan = modules.approved(self.modules, review, original)
+        prepared = modules.for_elsewhere(self, plan, path) if plan else path
+        return self.lc_git_send(prepared, git["key"]) if git.get("key") else self.lc_send(prepared)
+
+    def lc_git_send(self, path, key, host=""):
+        info = bundle.peek(path)
+        if not host:
+            try:
+                current = self.load_lc_apps(wait=False)
+                # A same-version reinstall doesn't add a useful discovery hint.
+                if not any(a["bundle_id"].casefold() == info.id.casefold() and a["version"] == (info.version or info.build)
+                           for a in current["apps"]):
+                    host = current["lc"]
+            except Exception as e:
+                log("livecontainer: could not identify the Git install destination: %s" % e)
+        result = self.lc_send(path)
+        if host:
+            try:
+                lcapps.remember_git_handoff(host, info, key)
+            except OSError as e:
+                log("livecontainer: could not remember the Git install: %s" % e)
+        return result
 
     def lc_send(self, path):
         from . import web
@@ -3043,26 +3219,39 @@ class App:
         share = web.Share(path)
         try:
             self.step("Opening LiveContainer")
-            self.open_livecontainer("livecontainer://install?url=" + urllib.parse.quote(share.url(), safe=""))
-            self.step("Waiting for LiveContainer to ask for %s" % info.name)
-            last_sent, last_at = 0, time.monotonic()
-            while not share.done():
-                time.sleep(0.5)
-                if self.cancelled.is_set():
-                    raise Cancelled()
-                sent, size = share.sent(), share.size
-                if sent != last_sent:
-                    last_sent, last_at = sent, time.monotonic()
-                    self.progress("LiveContainer is receiving %s: %d of %d MB" % (info.name, sent // 1000000,
-                                                                                 size // 1000000),
-                                  sent * 100 // max(size, 1))
-                elif time.monotonic() - last_at > (120 if sent == 0 else 60):
-                    raise TaskError("LiveContainer did not ask for the app. Open LiveContainer, then try again."
-                                    if sent == 0 else "LiveContainer stopped receiving the app. Try again.")
+            url = "livecontainer://install?url=" + urllib.parse.quote(share.url(), safe="")
+            opened = self.open_app(url)
+            # The visibility signal can be missed with Picture in Picture.
+            # A pull from the one-time share is better evidence than that signal.
+            self.wait_for_lc_share(share, info.name, opened)
         finally:
             share.close()
         log("livecontainer: %s sent (%d MB)" % (info.name, share.size // 1000000))
         return "LiveContainer received %s and installs it now." % info.name
+
+    def wait_for_lc_share(self, share, name, opened):
+        self.step("Waiting for LiveContainer to ask for %s" % name)
+        last_sent, last_at = 0, time.monotonic()
+        start_timeout = 120 if opened else 12
+        while not share.done():
+            if self.cancelled.is_set():
+                raise Cancelled()
+            sent, size = share.sent(), share.size
+            now = time.monotonic()
+            if sent != last_sent:
+                last_sent, last_at = sent, now
+                self.progress("LiveContainer is receiving %s: %d of %d MB" % (name, sent // 1000000,
+                                                                              size // 1000000),
+                              sent * 100 // max(size, 1))
+            elif sent and now - last_at > 60:
+                if not share.done():
+                    raise TaskError("LiveContainer stopped receiving the app. Try again.")
+            elif not sent and now - last_at > start_timeout:
+                if not share.sent() and not share.done():
+                    if not opened:
+                        raise TaskError(self.LC_NOT_OPENED)
+                    raise TaskError("LiveContainer did not ask for the app. Open LiveContainer, then try again.")
+            time.sleep(0.5)
 
     def home_target(self, spec):
         """What a Home Screen icon opens, from the Shortcuts page's choice ("" BariStore, "<bundle id>" an app of
@@ -3266,19 +3455,21 @@ class App:
 
     # --- JIT, delete, pairing file ------------------------------------------------------------------
 
-    def load_lc_apps(self):
+    def load_lc_apps(self, wait=True):
         """LiveContainer's apps, read on the device (lcapps.py)."""
-        s = self.device()
+        s = self.device(wait=wait)
         lc = self.lc_id(s)
         before = lcapps.saved_apps()
         afc = services.app_container(s, lc, False)
         try:
             apps = lcapps.read(afc, before)
+            receipts = lcapps.git_source_receipts(afc, lc)
         finally:
             afc.close()
-        d = lcapps.save(lc, apps)
+        d = lcapps.save(lc, apps, receipts)
         with self.lock:
             self.i["lc_apps"] = d
+        return d
 
     def enable_jit(self, bundle_id, script=None):
         """JIT for an app BariStore installed: the developer disk image (once),

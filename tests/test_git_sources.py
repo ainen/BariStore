@@ -150,6 +150,47 @@ class GitSources(unittest.TestCase):
         self.assertFalse(identity["sha256"])
         self.assertFalse(identity["key"])
 
+    def test_repository_picker_preserves_the_selected_variant_and_checksum(self):
+        phone = github_asset("v2.1.0")
+        watch = github_asset("v2.1.0", "ManicEMU.v2.1.0.Watch.ipa", "sha256:" + "b" * 64)
+        source = git.release(github_client("v2.1.0", [phone, watch]), REPO)
+        c = object.__new__(app.App)
+        c.ask = Mock(return_value=watch["name"])
+        with patch.object(store, "read_git", return_value=source):
+            chosen = c.git_link(REPO.url)
+            self.assertEqual(chosen["key"], source["apps"][1]["key"])
+            self.assertEqual(chosen["url"], watch["browser_download_url"])
+            self.assertEqual(chosen["sha256"], "b" * 64)
+            c.ask.return_value = "Cancel"
+            with self.assertRaises(app.Cancelled):
+                c.git_link(REPO.url)
+        c.ask.assert_called_with("choice", "Choose an IPA", "Select the IPA to download.",
+                                 [phone["name"], watch["name"], "Cancel"])
+
+    def test_gitlab_skips_unstable_and_non_ipa_releases(self):
+        asset = "https://gitlab.com/team/mobile/sample/-/uploads/abc/Sample.ipa"
+        client = gitlab_client([{"url": asset}])
+        replies = client.answers[GL_RELEASE + "?per_page=12"].doc
+        stable = replies[0]
+        replies[:0] = [
+            {**stable, "tag_name": "v1.3.0-rc1"},
+            {**stable, "tag_name": "v1.2.9", "upcoming_release": True},
+            {**stable, "tag_name": "v1.2.8", "assets": {}},
+            None,
+        ]
+        repo = git.repository("https://gitlab.com/team/mobile/sample")
+        self.assertEqual(git.release(client, repo)["apps"][0]["versions"][0]["version"], "v1.2.0")
+
+    def test_altstore_guest_update_uses_existing_offer_without_git_receipt(self):
+        entry = {"key": "org.test.reader", "bundle_id": "org.test.reader", "name": "Reader",
+                 "versions": [{"version": "1.2.0", "offer": "alt-offer", "channel": "stable"}]}
+        guest = {"bundle_id": "org.test.reader", "version": "1.0.0"}
+        legacy = {"bundle_id": "org.test.reader", "folder": "Legacy.app"}
+        with patch.object(lcapps, "_handoffs", return_value={}):
+            self.assertEqual(lcapps.matched_git_keys("com.kdt.livecontainer", [legacy], {}), {})
+        update = lcapps.with_updates({"apps": [guest]}, [entry])["apps"][0]["update"]
+        self.assertEqual(update, {"key": entry["key"], "version": 0, "to": "1.2.0", "offer": "alt-offer"})
+
     def test_receipt_tracks_the_exact_variant_and_rejects_a_different_bundle(self):
         old = github_asset("v2.0.2")
         latest = github_asset("v2.1.0")
@@ -196,20 +237,20 @@ class GitSources(unittest.TestCase):
                 self.assertIsNone(lcapps.with_updates(data, catalog)["apps"][0]["update"])
                 receipt = {"bundleIdentifier": target["bundle_id"], "installedVersion": target["version"],
                            "selection": {"repository": repo.url, "asset": "Reader.v2.0.2.ipa", "tag": "v2.0.2"}}
-                self.assertEqual(lcapps.confirmed_git_keys(data["lc"], data["apps"], {"fixture": receipt}),
+                self.assertEqual(lcapps.matched_git_keys(data["lc"], data["apps"], {"fixture": receipt}),
                                  {target["folder"]: key})
-                self.assertEqual(lcapps.confirmed_git_keys(data["lc"], data["apps"],
+                self.assertEqual(lcapps.matched_git_keys(data["lc"], data["apps"],
                                  {"fixture": {**receipt, "installedVersion": "2.0.1"}}), {})
                 from baristore.sign import bundle
                 c.fetch = Mock(return_value=fixture(target["bundle_id"]))
                 lcapps.remember_git_handoff(data["lc"], bundle.peek(fixture(target["bundle_id"], "2.0.2")), key)
                 lcapps.remember_git_handoff(data["lc"], bundle.peek(fixture(target["bundle_id"])), other_key)
-                data["git_keys"] = lcapps.confirmed_git_keys(data["lc"], data["apps"], {})
+                data["git_keys"] = lcapps.matched_git_keys(data["lc"], data["apps"], {})
                 self.assertEqual(data["git_keys"], {target["folder"]: key})
                 c.lc_git_send = Mock(return_value="sent")
                 update = lcapps.with_updates(data, catalog)["apps"][0]["update"]
                 self.assertEqual((update["key"], update["to"], update["offer"]), (key, "v2.1.0", args[2]))
-                self.assertEqual(lcapps.confirmed_git_keys("com.kdt.livecontainer2", data["apps"], {}), {})
+                self.assertEqual(lcapps.matched_git_keys("com.kdt.livecontainer2", data["apps"], {}), {})
 
                 c.fetch.return_value = fixture("com.example.other")
                 with self.assertRaisesRegex(app.TaskError, "another app"):

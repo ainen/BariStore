@@ -52,11 +52,12 @@ const GIT_TOKEN_PROVIDERS = [
   ["GitHub", "https://github.com/settings/personal-access-tokens/new", "Create a fine-grained token named BariStore with public repository access."],
   ["GitLab", "https://gitlab.com/-/user_settings/personal_access_tokens", "Create a token named BariStore with the read_api scope."],
 ];
-OPEN.git_tokens = (p) => readGitTokens(p);
-async function readGitTokens(p) {
-  const r = await act("git_token_status");
-  if (r.ok) { p.git = r; if (cur() === p) render(); }
-  else toast(r.message, true);
+OPEN.git_tokens = (p) => changeGitToken(p, "git_token_status");
+async function changeGitToken(p, action, args) {
+  const r = await act(action, args);
+  if (!r.ok) return toast(r.message, true);
+  p.git = r;
+  if (cur() === p) render();
 }
 VIEWS.git_tokens = (p) => pageHtml(t("Git Sources"), foot(t("Use an optional token for higher API limits. Tokens are kept in Keychain."))
   + (!p.git ? foot(t("Loading…")) : !p.git.available ? foot(t("Git token storage is unavailable."))
@@ -72,18 +73,15 @@ function editGitToken(i) {
     html: `<input class="field" id="gitToken" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${t("Token")}">`,
     check: () => { token = ($("#gitToken")?.value || "").trim(); return !!token; },
     run: async () => {
-      const r = await act("git_token_save", { provider, token });
+      const value = token;
       token = "";
-      if (r.ok) { p.git = r; render(); } else toast(r.message, true);
+      await changeGitToken(p, "git_token_save", { provider, token: value });
     } });
 }
 function removeGitToken(i) {
   const p = cur(), [provider] = GIT_TOKEN_PROVIDERS[i];
   ask({ title: "Remove token?", message: "The source stays. Its API requests will no longer use this token.", ok: "Remove", danger: true,
-    run: async () => {
-      const r = await act("git_token_remove", { provider });
-      if (r.ok) { p.git = r; render(); } else toast(r.message, true);
-    } });
+    run: () => changeGitToken(p, "git_token_remove", { provider }) });
 }
 VIEWS.home_options = () => {
   const st = S.setup, set = S.settings;

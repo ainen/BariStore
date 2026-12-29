@@ -27,9 +27,12 @@ function asShown(a, i) {
   return out;
 }
 // Catalog entries and install receipts remain per IPA; only browsing groups them.
-const gitGroup = (v) => v?.git && v.source_url ? v.source_url : "";
+const gitGroup = (v) => v?.git ? v.source_url || "" : "";
+const installedGitVariant = (a) => (S.installed || []).find((e) => e.store_key === a.key);
+const updateBadge = () => `<span class="get">${t("Update")}</span>`;
 let gitGroupCache;
 function gitOffers(url) {
+  if (!url) return [];
   if (!gitGroupCache || gitGroupCache.apps !== C.apps) {
     const sources = new Map();
     for (const a of C.apps) for (const [i, v] of a.versions.entries()) {
@@ -62,7 +65,7 @@ VIEWS.git_variants = (p) => {
   const { a, i } = choices[0], app = asShown(a, i), desc = shortText(app);
   const rows = choices.slice().sort((x, y) => Number(!!gitUpdate(y.a, y.i)) - Number(!!gitUpdate(x.a, x.i)))
     .map(({ a, i }) => {
-      const v = a.versions[i], installed = (S.installed || []).find((e) => e.store_key === a.key);
+      const v = a.versions[i], installed = installedGitVariant(a);
       return lockup(a, { i, exact: true, name: v.asset_name || asShown(a, i).name,
         sub: [v.version, installed ? t("Installed {0}", installed.version) : ""].filter(Boolean).join(" · ") });
     }).join("");
@@ -84,17 +87,17 @@ function shortText(a) {
 function shotUrl(u, size) { return "icon?s=" + size + "&u=" + encodeURIComponent(u); }
 const gitUpdate = (a, i) => a.versions[i]?.git && (S.updates || []).find((u) => u.offer === a.versions[i].offer);
 function appMark(a, i) {
-  if (gitUpdate(a, i)) return `<span class="get">${t("Update")}</span>`;
+  if (gitUpdate(a, i)) return updateBadge();
   return isInstalled(a) ? `<span class="good" role="img" aria-label="${t("Installed")}">${ic("check")}</span>` : chev();
 }
 /** The whole row opens the app's page. */
 function lockup(a, { i = "", name = "", sub = "", exact = false } = {}) {
   const n = i === "" ? defaultVersion(a) : +i;
-  const s = asShown(a, n), v = a.versions[n], candidate = !exact && gitGroup(v);
-  const offers = candidate ? gitOffers(candidate) : [];
-  const group = offers.length > 1 ? candidate : "";
-  const mark = group ? (offers.some(({ a, i }) => gitUpdate(a, i))
-    ? `<span class="get">${t("Update")}</span>` : chev()) : appMark(a, n);
+  const s = asShown(a, n);
+  const source = exact ? "" : gitGroup(a.versions[n]);
+  const offers = gitOffers(source);
+  const group = offers.length > 1 ? source : "";
+  const mark = group ? (offers.some(({ a, i }) => gitUpdate(a, i)) ? updateBadge() : chev()) : appMark(a, n);
   return `<button class="lock" data-key="${esc(group || a.key)}" data-app="${esc(a.key)}" data-i="${i}" data-group="${esc(group)}"
     onclick="openStoreRow(this.dataset.app, this.dataset.i, this.dataset.group)">${iconHtml(s)}
     <div class="grow"><div class="nm ${exact ? "address" : "ell"}" dir="${exact ? "ltr" : "auto"}">${esc(name || s.name)}</div><div class="ds ell" dir="auto">${esc(a.module?t("Module")+" · "+moduleById(a.module).manifest.name:sub || shortText(s) || s.developer || "")}</div></div>
@@ -618,10 +621,11 @@ VIEWS.app = (p) => {
   const shots = appShots(a);
   const ext = info?.state === "ok" ? (info.extensions ? String(info.extensions) : t("None")) : info?.state === "loading" ? "…" : "—";
   const desc = plain(tr(a.description || "")), notes = plain(v?.notes, v?.version);
+  const installed = v.git ? installedGitVariant(a) : installedOf(idChoice(a, p.opts)?.id);
   return installBar(a, p, v?.version) + installHead(a, p, { title: (v.git ? a.name : v.app_name) || a.name, sub: a.developer || shortText(a), version: v.version, lc: "installToLc()" })
     + (v?.warning ? `<div class="notice">${esc(tr(v.warning))}</div>` : "")
     + (tooOld(v?.min_os) ? `<div class="notice bad">${t("This version needs iOS {0}; this device has {1}.", esc(v.min_os), esc(S.ios))}</div>` : "")
-    + `<div class="facts">${versionFact(v.version || "—", (v.git ? (S.installed || []).find((e) => e.store_key === a.key) : installedOf(idChoice(a, p.opts)?.id))?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
+    + `<div class="facts">${versionFact(v.version || "—", installed?.version)}${factBox(t("Size"), v?.size ? Math.round(v.size / 1e6) + " MB" : "—")}
       ${factBox(t("Extensions"), ext)}${factBox(a.module?t("Module"):t("Source"), v?.source || "")}</div>`
     + (a.versions.length > 1 ? versionPicker(a, p, v) : "")
     + (shots.length ? `<div class="shots">${shots.map((u, i) => `<button class="pic${shownPics.has(u) ? "" : " loading"}" aria-label="${t("Screenshots")}" onclick="openViewer(${i})">${pic(u, true)}</button>`).join("")}</div>` : "")

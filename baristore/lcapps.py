@@ -16,6 +16,7 @@ first). An app LiveContainer never ran gets its data container first, as
 LiveContainer's own run does (`give_container`)."""
 
 import base64
+from collections import Counter
 import hashlib
 import io
 import json
@@ -347,7 +348,7 @@ def saved_apps():
 
 def save(lc, apps, source_receipts=None):
     d = {"lc": lc, "apps": apps, "at": int(time.time()),
-         "git_keys": confirmed_git_keys(lc, apps, source_receipts or {})}
+         "git_keys": matched_git_keys(lc, apps, source_receipts or {})}
     state.write_private(state.path("lc-apps.json"), json.dumps(d))
     wanted = {_icon_name(a["bundle_id"]) for a in apps}
     try:
@@ -407,33 +408,50 @@ def git_source_receipts(afc, lc):
     return data if isinstance(data, dict) else {}
 
 
-def confirmed_git_keys(lc, apps, receipts):
-    handoffs = _handoffs()
-    verified = {}
+def _receipt_variant(receipt):
+    if not isinstance(receipt, dict):
+        return None
+    selected = receipt.get("selection")
+    if not isinstance(selected, dict):
+        return None
+    bid, version = receipt.get("bundleIdentifier"), receipt.get("installedVersion")
+    repo_url, filename = selected.get("repository"), selected.get("asset")
+    if not all(isinstance(x, str) and 0 < len(x) <= 2048 for x in (bid, version, repo_url, filename)):
+        return None
+    repo = git_sources.repository(repo_url)
+    if not repo or not filename.lower().endswith(".ipa") or any(c in filename for c in "/\\"):
+        return None
+    tag = selected.get("tag")
+    direct = git_sources.DirectIPA(repo, filename, tag if isinstance(tag, str) else "")
+    return bid, version, git_sources.file_key(direct, version)
+
+
+def matched_git_keys(lc, apps, receipts):
+    """Match the exact variant to an installed guest; do not resolve conflicts by name."""
+    variants = {}
     for receipt in receipts.values():
-        if not isinstance(receipt, dict) or not isinstance(receipt.get("selection"), dict):
-            continue
-        s = receipt["selection"]
-        repo_url, filename, tag = s.get("repository"), s.get("asset"), s.get("tag")
-        bid, version = receipt.get("bundleIdentifier"), receipt.get("installedVersion")
-        if not all(isinstance(x, str) and 0 < len(x) <= 2048 for x in (repo_url, filename, bid, version)):
-            continue
-        repo = git_sources.repository(repo_url)
-        if not repo or not filename.lower().endswith(".ipa") or any(c in filename for c in "/\\"):
-            continue
-        key = git_sources.file_key(git_sources.DirectIPA(repo, filename, tag if isinstance(tag, str) else ""), version)
-        verified.setdefault(_identity(lc, bid, version), set()).add(key)
+        match = _receipt_variant(receipt)
+        if match:
+            bundle_id, version, key = match
+            variants.setdefault(_identity(lc, bundle_id, version), set()).add(key)
+
+    handoffs = _handoffs()
     keys = {}
-    for a in apps:
-        identity = _identity(lc, a["bundle_id"], a["version"])
-        choices = verified.get(identity, set()) | ({handoffs[identity]} if handoffs.get(identity) else set())
+    for app in apps:
+        version, folder = app.get("version"), app.get("folder")
+        if not version or not folder:
+            continue
+        identity = _identity(lc, app["bundle_id"], version)
+        choices = variants.get(identity, set())
+        if handoffs.get(identity):
+            choices = choices | {handoffs[identity]}
         if len(choices) == 1:
-            keys[a["folder"]] = next(iter(choices))
+            keys[folder] = next(iter(choices))
     return keys
 
 
 def git_key(d, app):
-    return d.get("git_keys", {}).get(app["folder"], "")
+    return d.get("git_keys", {}).get(app.get("folder"), "")
 
 
 def with_updates(d, catalog):
@@ -442,20 +460,19 @@ def with_updates(d, catalog):
     version (its index), to})."""
     if not d:
         return None
-    by_id, by_key, counts = {}, {}, {}
+    by_id, by_key = {}, {}
     for c in catalog:
         by_id.setdefault(str(c.get("bundle_id", "")).casefold(), []).append(c)
         by_key[c["key"]] = c
-    for a in d["apps"]:
-        bid = a["bundle_id"].casefold()
-        counts[bid] = counts.get(bid, 0) + 1
+    counts = Counter(a["bundle_id"].casefold() for a in d["apps"])
     apps = []
     for a in d["apps"]:
         a = dict(a)
         bid = a["bundle_id"].casefold()
         linked = git_key(d, a)
-        choices_from = [by_key[linked]] if linked in by_key and counts[bid] == 1 else []
-        if not linked:
+        if linked:
+            choices_from = [by_key[linked]] if linked in by_key and counts[bid] == 1 else ()
+        else:
             choices_from = by_id.get(bid, ())
         best, choices = None, {}
         for c in choices_from:

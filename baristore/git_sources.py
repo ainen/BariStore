@@ -1,4 +1,5 @@
 """Public Git release sources, independent of the installer and its credentials."""
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -19,6 +20,7 @@ BAD_DIGEST = "The release returned an invalid SHA-256 checksum."
 _LIMIT = 2 << 20
 _SLUG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 _DIGEST = re.compile(r"(?:sha256:)?([0-9a-f]{64})\Z", re.I)
+_PRERELEASE = re.compile(r"(?:[.-])(?:alpha|beta|rc|nightly|preview|pre)(?:[.\d-]|$)", re.I)
 _NUMERIC_TAG = re.compile(r"v?([0-9]+(?:\.[0-9]+){1,3})\Z", re.I)
 
 
@@ -270,47 +272,64 @@ def _gl_assets(doc, repo, project_id):
                 break
 
 
-def release(client, repo, tag=""):
-    """One stable release transformed to BariStore's catalog shape."""
-    encoded = quote(tag, safe="")
-    if repo.host == "github.com":
-        base = "https://api.github.com/repos/" + repo.slug
-        doc = _json(client, base + "/releases/" + ("tags/" + encoded if tag else "latest"), repo)
-        try:
-            project = _json(client, base, repo)
-        except (http.HttpError, GitSourceError):
-            project = {}
-        if isinstance(project, dict) and project.get("private") is True:
-            raise GitSourceError("The source could not be read.")
-        assets = lambda d: _gh_assets(d, repo)
-        docs = [doc]
-    else:
-        base = "https://gitlab.com/api/v4/projects/" + quote(repo.slug, safe="")
+def _github_releases(client, repo, tag):
+    base = "https://api.github.com/repos/" + repo.slug
+    suffix = "tags/" + quote(tag, safe="") if tag else "latest"
+    doc = _json(client, base + "/releases/" + suffix, repo)
+    try:
         project = _json(client, base, repo)
-        if not isinstance(project, dict) or type(project.get("id")) is not int or project["id"] <= 0 \
-                or project.get("visibility") != "public" or _text(project, "path_with_namespace").lower() != repo.slug:
-            raise GitSourceError("The source could not be read.")
-        releases = "https://gitlab.com/api/v4/projects/%d/releases" % project["id"]
-        raw = _json(client, releases + ("/" + encoded if tag else "?per_page=12"), repo)
-        docs = [raw] if tag else raw if isinstance(raw, list) else []
-        assets = lambda d: _gl_assets(d, repo, project["id"])
+    except (http.HttpError, GitSourceError):
+        project = {}
+    if isinstance(project, dict) and project.get("private") is True:
+        raise GitSourceError("The source could not be read.")
+    return project, [doc]
 
+
+def _gitlab_releases(client, repo, tag):
+    base = "https://gitlab.com/api/v4/projects/" + quote(repo.slug, safe="")
+    project = _json(client, base, repo)
+    if not isinstance(project, dict):
+        raise GitSourceError("The source could not be read.")
+    project_id = project.get("id")
+    if (type(project_id) is not int or project_id <= 0
+            or project.get("visibility") != "public"
+            or _text(project, "path_with_namespace").lower() != repo.slug):
+        raise GitSourceError("The source could not be read.")
+    releases = "https://gitlab.com/api/v4/projects/%d/releases" % project_id
+    raw = _json(client, releases + ("/" + quote(tag, safe="") if tag else "?per_page=12"), repo)
+    return project, [raw] if tag else (raw if isinstance(raw, list) else [])
+
+
+def _stable_release(doc, tag, github):
+    """Return the display version and publication date, or no stable release."""
+    if not isinstance(doc, dict) or any(doc.get(k) for k in ("draft", "prerelease", "upcoming_release")):
+        return None
+    version = _text(doc, "tag_name", 200)
+    if not version or (tag and version != tag) or (not github and _PRERELEASE.search(version)):
+        return None
+    date = _text(doc, "published_at" if github else "released_at", 64)
+    when = _time(date)
+    if when and when > datetime.now(timezone.utc):
+        return None
+    return version, date
+
+
+def release(client, repo, tag=""):
+    """Read a stable release and translate its IPA assets into catalog entries."""
+    github = repo.provider == "GitHub"
+    read = _github_releases if github else _gitlab_releases
+    project, docs = read(client, repo, tag)
     for doc in docs:
-        if not isinstance(doc, dict):
+        release_info = _stable_release(doc, tag, github)
+        if not release_info:
             continue
-        version = _text(doc, "tag_name", 200)
-        date = _text(doc, "published_at" if repo.host == "github.com" else "released_at", 64)
-        when = _time(date)
-        if not version or tag and version != tag or doc.get("draft") or doc.get("prerelease") \
-                or doc.get("upcoming_release") or when and when > datetime.now(timezone.utc) \
-                or repo.host == "gitlab.com" and re.search(r"(?:[.-])(?:alpha|beta|rc|nightly|preview|pre)(?:[.\d-]|$)", version, re.I):
-            continue
+        version, date = release_info
+        assets = _gh_assets(doc, repo) if github else _gl_assets(doc, repo, project["id"])
         files = {}
-        for name, url, size, sha in assets(doc):
+        for name, url, size, sha in assets:
             files.setdefault(name, (url, size, sha))
-        if not files:
-            continue
-        return _catalog(repo, project, doc, version, date, files)
+        if files:
+            return _catalog(repo, project, doc, version, date, files)
     raise GitSourceError(NO_IPA)
 
 
@@ -324,16 +343,15 @@ def _catalog(repo, project, doc, version, date, files):
     icon = _icon(_text(project, "avatar_url") or _text(owner, "avatar_url"))
     about = _text(project, "description")
     keys = {filename: _variant(filename, version) for filename in files}
-    counts = {}
-    for candidate in keys.values():
-        counts[candidate] = counts.get(candidate, 0) + 1
+    counts = Counter(keys.values())
+    notes = _text(doc, "body" if repo.provider == "GitHub" else "description", 8000)
     apps = []
     for filename, (url, size, sha) in list(files.items())[:50]:
         candidate = keys[filename]
         key = app_key(repo, candidate if counts[candidate] == 1 else filename)
         v = {"source": name, "source_url": repo.url, "channel": "", "version": version,
              "date": date, "url": url, "size": size, "sha256": sha, "min_os": "",
-             "notes": _text(doc, "body" if repo.host == "github.com" else "description", 8000),
+             "notes": notes,
              "warning": "", "copy": "", "git": repo.provider, "asset_name": filename,
              "multiple_assets": len(files) > 1, "public": True}
         apps.append({"key": key, "bundle_id": "", "name": name, "developer": display_owner, "subtitle": "",

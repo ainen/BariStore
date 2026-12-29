@@ -326,7 +326,7 @@ class App:
         self.proxy_tries = 0                    # how many proxies were tried or turned off (_use_proxy)
         self.tasks = 0                          # how many have started (quiet)
         self.pending_records = {}
-        self.git_downloads = {}  # Recent direct-download receipts, bound to the received IPA path.
+        self.git_downloads = {}  # Direct-download receipts keyed by local IPA path.
         self.program = None             # the module's program at work (programs.run)
         state.account = accounts.chosen()
         self.i = self._fresh_inner()
@@ -1865,12 +1865,20 @@ class App:
             self.progress(text, pct)
         return show
 
-    def check_git_digest(self, v):
-        if v.get("git") and v["sha256"] == "invalid":
+    def check_git_digest(self, version):
+        if not version.get("git"):
+            return
+        digest = version["sha256"]
+        if digest == "invalid":
             raise TaskError(git_sources.BAD_DIGEST)
-        if v.get("git") and not v["sha256"]:
-            if self.ask("choice", "SHA-256", git_sources.NO_DIGEST, ["Continue", "Cancel"]) != "Continue":
-                raise Cancelled()
+        if not digest and self.ask("choice", "SHA-256", git_sources.NO_DIGEST, ["Continue", "Cancel"]) != "Continue":
+            raise Cancelled()
+
+    @staticmethod
+    def verify_git_download(path, version):
+        digest = version["sha256"]
+        if digest and store.file_sha256(path) != digest:
+            raise TaskError("The download does not match its published SHA-256.")
 
     def fetch(self, v):
         """A version's IPA downloaded (the internet first: `online`)."""
@@ -1957,39 +1965,46 @@ class App:
         if any(e.store_key == key and original != (e.ipa_id or e.original_id) for e in install.installed()):
             raise TaskError("The IPA is another app: %s." % original)
 
+    def choose_git_asset(self, apps):
+        choices = {a["versions"][0]["asset_name"]: a for a in apps}
+        if len(choices) == 1:
+            return next(iter(choices.values()))
+        selected = self.ask("choice", "Choose an IPA", "Select the IPA to download.", [*choices, "Cancel"])
+        if selected not in choices:
+            raise Cancelled()
+        return choices[selected]
+
     def git_link(self, url):
-        """Select an IPA from the repo, or resolve metadata for an exact direct link."""
+        """Select an IPA from a repository or look up an exact download URL."""
         repo = git_sources.repository(url)
+        if repo:
+            try:
+                source = store.read_git(repo)
+            except store.SourceError as e:
+                raise TaskError(str(e)) from e
+            picked = self.choose_git_asset(source["apps"])
+            return dict(picked["versions"][0], key=picked["key"])
+
         try:
-            direct = None if repo else git_sources.resolved_direct(store.client(public=True), url)
+            direct = git_sources.resolved_direct(store.client(public=True), url)
         except (http.HttpError, git_sources.GitSourceError):
-            direct = None
-        if not (repo or direct):
+            return None
+        if not direct:
             return None
         try:
-            read = store.read_git(repo or direct.repo, direct.tag if direct else "")
-        except store.SourceError as e:
-            if repo:
-                raise TaskError(str(e)) from e
-            read = None  # An exact link still works, with the missing-checksum prompt.
-        apps = read["apps"] if read else []
-        if repo:
-            choices = {a["versions"][0]["asset_name"]: a for a in apps}
-            selected = next(iter(choices)) if len(choices) == 1 else self.ask(
-                "choice", "Choose an IPA", "Select the IPA to download.", [*choices, "Cancel"])
-            if selected not in choices:
-                raise Cancelled()
-            picked = choices[selected]
-        else:
-            picked = next((a for a in apps if a["versions"][0]["url"] == url), None)
-        known = dict(picked["versions"][0]) if picked else {
-            "url": url, "version": direct.tag, "date": "", "sha256": "", "source_url": direct.repo.url,
-            "git": direct.repo.provider,
-        }
-        known["key"] = picked["key"] if picked else ""
-        if not picked:
-            known["filename"] = direct.filename
-        return known
+            source = store.read_git(direct.repo, direct.tag)
+        except store.SourceError:
+            source = {"apps": []}
+        for app in source["apps"]:
+            version = app["versions"][0]
+            if version["url"] == url:
+                return dict(version, key=app["key"])
+
+        # An exact IPA link remains usable when a release does not list it.
+        # The caller still prompts before downloading without a checksum.
+        return {"url": url, "version": direct.tag, "date": "", "sha256": "",
+                "source_url": direct.repo.url, "git": direct.repo.provider,
+                "key": "", "filename": direct.filename}
 
     def fetch_ipa(self, url):
         """Add IPA from an address (feature 8, a link's `ipa`): downloaded
@@ -2034,8 +2049,8 @@ class App:
                 raise TaskError(store.why(e))
             if total and done != total:
                 raise TaskError("The download broke off (%d of %d MB)." % (done // 1000000, total // 1000000))
-            if git and git["sha256"] and store.file_sha256(path) != git["sha256"]:
-                raise TaskError("The download does not match its published SHA-256.")
+            if git:
+                self.verify_git_download(path, git)
             info = bundle.peek(path)
             if git:
                 if not git["key"]:
@@ -2069,8 +2084,7 @@ class App:
             git = self.git_downloads.get(path)
         if git:
             self.match_git_app(git["key"], original)
-            if git["sha256"] and store.file_sha256(path) != git["sha256"]:
-                raise TaskError("The download does not match its published SHA-256.")
+            self.verify_git_download(path, git)
         return git or {}
 
     def install_local(self, path, opts, reuse, signer="", url="", review=None):
@@ -3102,6 +3116,7 @@ class App:
         return d, matches[0]
 
     def lc_git_update(self, key, index, expected, folder, bundle_id):
+        """Prepare a newer IPA, then recheck the LiveContainer target before sending."""
         _, v = self.selected(key, index, expected)
         if not v.get("git"):
             raise TaskError("This version is no longer offered.")

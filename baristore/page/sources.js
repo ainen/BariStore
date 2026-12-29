@@ -57,13 +57,15 @@ VIEWS.sources = (p) => pageHtml(t("Sources"), `
 function sourceApps(url) {
   return C.apps.flatMap((a) => {
     const i = a.versions.findIndex((v) => v.source_url === url);
-    return i < 0 ? [] : [{ a, i, name: (a.versions[i].git ? asShown(a, i).name : a.versions[i].app_name) || a.name }];
+    if (i < 0) return [];
+    const v = a.versions[i];
+    return [{ a, i, name: (v.git ? asShown(a, i).name : v.app_name) || a.name }];
   }).sort((x, y) => x.name.localeCompare(y.name));
 }
 function sourceRows(p) {
   const found = groupGitRows(sourceApps(p.url).filter((x) => matches(x.a, p.q)), ({ a, i }) => a.versions[i]);
   const rowFor = ({ a, i, name }) => {
-    const v = a.versions[i], installed = v.git && (S.installed || []).find((e) => e.store_key === a.key);
+    const v = a.versions[i], installed = v.git && installedGitVariant(a);
     const app = asShown(a, i);
     const sub = gitOffers(gitGroup(v)).length > 1 ? shortText(app)
       : [v.version, installed ? t("Installed {0}", installed.version) : app.developer].filter(Boolean).join(" · ");

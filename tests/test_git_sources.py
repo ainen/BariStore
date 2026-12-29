@@ -7,12 +7,12 @@ import tempfile
 import zipfile
 import sys
 import unittest
-from threading import RLock
+from threading import Event, RLock
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers  # noqa: E402
-from baristore import app, git_sources as git, git_tokens, install, lcapps, store  # noqa: E402
+from baristore import app, git_sources as git, git_tokens, install, lcapps, store, web  # noqa: E402
 
 
 class Answer:
@@ -274,6 +274,53 @@ class GitSources(unittest.TestCase):
                 c.lc_git_send.assert_called_once_with(c.fetch.return_value, key, host=data["lc"])
                 target["version"] = "2.1.0"
                 self.assertIsNone(lcapps.with_updates(data, catalog)["apps"][0]["update"])
+
+    def test_handoff_finishes_without_a_visibility_beacon(self):
+        for finished_on_open in (True, False):
+            with self.subTest(finished_on_open=finished_on_open):
+                c = object.__new__(app.App)
+                c.open_app = Mock(return_value=False)
+                c.step, c.progress, c.cancelled = Mock(), Mock(), Event()
+                path, key, host = "/test/Reader.ipa", "git:reader", "com.kdt.livecontainer"
+                share = Mock(size=100)
+                share.url.return_value = "http://127.0.0.1:12345/share/one-time/Reader.ipa"
+                share.done.side_effect = [True] if finished_on_open else [False, False, True]
+                share.sent.side_effect = [0, 50]
+                with patch.object(web, "Share", return_value=share), \
+                        patch.object(app.bundle, "peek", return_value=Mock()) as peek, \
+                        patch.object(lcapps, "remember_git_handoff") as receipt, \
+                        patch.object(app.time, "sleep"):
+                    peek.return_value.name = "Reader"
+                    self.assertEqual(c.lc_git_send(path, key, host),
+                                     "LiveContainer received Reader and installs it now.")
+                    receipt.assert_called_once_with(host, peek.return_value, key)
+                c.open_app.assert_called_once()
+                self.assertTrue(c.open_app.call_args.args[0].startswith("livecontainer://install?url="))
+                self.assertEqual(c.progress.called, not finished_on_open)
+                share.close.assert_called_once_with()
+
+    def test_handoff_still_reports_unopened_and_stalled_transfers(self):
+        c = object.__new__(app.App)
+        c.open_app = Mock(return_value=False)
+        c.step, c.progress, c.cancelled = Mock(), Mock(), Event()
+        share = Mock(size=100)
+        share.done.return_value = False
+        share.sent.return_value = 0
+        share.url.return_value = "http://127.0.0.1:12345/share/one-time/Reader.ipa"
+        with patch.object(web, "Share", return_value=share), \
+                patch.object(app.bundle, "peek", return_value=Mock()) as peek, \
+                patch.object(lcapps, "remember_git_handoff") as receipt, \
+                patch.object(app.time, "monotonic", side_effect=[0, 13]):
+            peek.return_value.name = "Reader"
+            with self.assertRaisesRegex(app.TaskError, "LiveContainer did not open"):
+                c.lc_git_send("/test/Reader.ipa", "git:reader", "com.kdt.livecontainer")
+            receipt.assert_not_called()
+        share.close.assert_called_once_with()
+
+        share.sent.return_value = 50
+        with patch.object(app.time, "monotonic", side_effect=[0, 1, 62]), patch.object(app.time, "sleep"):
+            with self.assertRaisesRegex(app.TaskError, "stopped receiving"):
+                c.wait_for_lc_share(share, "Reader", False)
 
     def test_absent_checksum_requires_an_explicit_continue(self):
         c = object.__new__(app.App)

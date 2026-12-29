@@ -3057,10 +3057,12 @@ class App:
         log("livecontainer: given certificate …%s" % cert.serial[-6:])
         return True
 
+    LC_NOT_OPENED = ("LiveContainer did not open. Is it installed and trusted "
+                     "(Settings › General › VPN & Device Management)?")
+
     def open_livecontainer(self, url):
         if not self.open_app(url):
-            raise TaskError("LiveContainer did not open. Is it installed and trusted (Settings › General › VPN & Device "
-                            "Management)?")
+            raise TaskError(self.LC_NOT_OPENED)
 
     def lc_install(self, key, index, expected=None, review=None):
         """Install to LiveContainer, for an app from a source. An app from one
@@ -3210,26 +3212,39 @@ class App:
         share = web.Share(path)
         try:
             self.step("Opening LiveContainer")
-            self.open_livecontainer("livecontainer://install?url=" + urllib.parse.quote(share.url(), safe=""))
-            self.step("Waiting for LiveContainer to ask for %s" % info.name)
-            last_sent, last_at = 0, time.monotonic()
-            while not share.done():
-                time.sleep(0.5)
-                if self.cancelled.is_set():
-                    raise Cancelled()
-                sent, size = share.sent(), share.size
-                if sent != last_sent:
-                    last_sent, last_at = sent, time.monotonic()
-                    self.progress("LiveContainer is receiving %s: %d of %d MB" % (info.name, sent // 1000000,
-                                                                                 size // 1000000),
-                                  sent * 100 // max(size, 1))
-                elif time.monotonic() - last_at > (120 if sent == 0 else 60):
-                    raise TaskError("LiveContainer did not ask for the app. Open LiveContainer, then try again."
-                                    if sent == 0 else "LiveContainer stopped receiving the app. Try again.")
+            url = "livecontainer://install?url=" + urllib.parse.quote(share.url(), safe="")
+            opened = self.open_app(url)
+            # The visibility signal can be missed with Picture in Picture.
+            # A pull from the one-time share is better evidence than that signal.
+            self.wait_for_lc_share(share, info.name, opened)
         finally:
             share.close()
         log("livecontainer: %s sent (%d MB)" % (info.name, share.size // 1000000))
         return "LiveContainer received %s and installs it now." % info.name
+
+    def wait_for_lc_share(self, share, name, opened):
+        self.step("Waiting for LiveContainer to ask for %s" % name)
+        last_sent, last_at = 0, time.monotonic()
+        start_timeout = 120 if opened else 12
+        while not share.done():
+            if self.cancelled.is_set():
+                raise Cancelled()
+            sent, size = share.sent(), share.size
+            now = time.monotonic()
+            if sent != last_sent:
+                last_sent, last_at = sent, now
+                self.progress("LiveContainer is receiving %s: %d of %d MB" % (name, sent // 1000000,
+                                                                              size // 1000000),
+                              sent * 100 // max(size, 1))
+            elif sent and now - last_at > 60:
+                if not share.done():
+                    raise TaskError("LiveContainer stopped receiving the app. Try again.")
+            elif not sent and now - last_at > start_timeout:
+                if not share.sent() and not share.done():
+                    if not opened:
+                        raise TaskError(self.LC_NOT_OPENED)
+                    raise TaskError("LiveContainer did not ask for the app. Open LiveContainer, then try again.")
+            time.sleep(0.5)
 
     def home_target(self, spec):
         """What a Home Screen icon opens, from the Shortcuts page's choice ("" BariStore, "<bundle id>" an app of

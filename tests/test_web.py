@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import unittest
+from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1177,6 +1178,50 @@ class Web(unittest.TestCase):
         self.assertFalse(self.web.answers())
         self.web.start()
         self.assertTrue(self.web.answers())
+
+
+class LiveContainerShare(unittest.TestCase):
+    def test_livecontainer_handoff_uses_actual_transfer_when_page_stays_visible(self):
+        path = os.path.join(helpers.scratch("web"), "Shared App.ipa")
+        info = plistlib.dumps({"CFBundleIdentifier": "com.example.share", "CFBundleExecutable": "A",
+                               "CFBundleDisplayName": "Shared App", "CFBundleShortVersionString": "1.0"})
+        helpers.make_ipa(path, [("Payload/A.app/Info.plist", info, 0o644),
+                                ("Payload/A.app/A", helpers.macho(0x4000), 0o755)])
+        with open(path, "rb") as f:
+            expected = f.read()
+        app = object.__new__(app_mod.App)
+        app.cancelled, app.lock, app.i = threading.Event(), threading.RLock(), {"task": None}
+        with patch.object(socket, "getfqdn", return_value="localhost"):
+            server = web.Server(("127.0.0.1", 0), web.Handler)
+        with server:
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                requested = []
+
+                def get(path):
+                    client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    try:
+                        client.request("GET", path)
+                        response = client.getresponse()
+                        return response.status, response.read()
+                    finally:
+                        client.close()
+
+                def open_stays_visible(url):
+                    transfer = urlsplit(parse_qs(urlsplit(url).query)["url"][0])
+                    requested.append(transfer.path)
+                    self.assertEqual(get(transfer.path), (200, expected))
+                    return False
+
+                with patch.object(app, "open_app", side_effect=open_stays_visible), \
+                        patch.object(web.Share, "port", port):
+                    self.assertEqual(app.lc_send(path), "LiveContainer received Shared App and installs it now.")
+                self.assertEqual(get(requested[0])[0], 404)
+            finally:
+                server.shutdown()
+                thread.join()
 
 
 if __name__ == "__main__":

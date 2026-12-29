@@ -5,7 +5,7 @@ if [ "${TERM_PROGRAM:-}" != "a-Shell" ]; then
     exit 1
 fi
 
-COMMIT=b4b26b85aa004b7e91c4a47d969d51583bbc13e9
+COMMIT=7dd463b6a5240a8b0d301e43c5c17b24cb08ed9e
 ROOT="$HOME/Documents/.baristore-test"
 BIN="$HOME/Documents/bin"
 BUILD="$ROOT/build-$COMMIT"
@@ -30,7 +30,7 @@ import sys
 
 root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".baristore-test")
 os.environ["BARISTORE_HOME"] = os.path.join(root, "state")
-sys.path.insert(0, os.path.join(root, "build-b4b26b85aa004b7e91c4a47d969d51583bbc13e9"))
+sys.path.insert(0, os.path.join(root, "build-7dd463b6a5240a8b0d301e43c5c17b24cb08ed9e"))
 from baristore import launcher
 
 if sys.argv[1:2] == ["update"]:
@@ -44,7 +44,7 @@ PY
 
 if install_test; then
     rm -rf "$WORK"
-    printf '\n%s\n' 'BariStore Test (PR candidate b4b26b8) installed. Type baristore-test to open it.'
+    printf '\n%s\n' 'BariStore Test (PR candidate 7dd463b) installed. Type baristore-test to open it.'
 else
     rm -rf "$WORK"
     rm -f "$TMP_COMMAND"

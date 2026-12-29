@@ -232,7 +232,11 @@ function freshOpts() {
            icon_url: "", libraries: [] };
 }
 /** The app of an install page: a store app as the version picked shows it, or an added IPA. */
-const pageApp = (p) => { const a = p.kind === "local" ? p.ipa : appOf(p.key); return a && asShown(a, p.v); };
+const pageApp = (p) => {
+  if (p.kind === "local") return p.ipa;
+  const app = appOf(p.key);
+  return app && asShown(app, p.v);
+};
 /** Taps an App ID choice. Replacing a copy BariStore installed takes its options over: Increased Memory Limit
  *  once it has it (owner, 1.1.0: an update turned it off), its icon, Remove extensions, and how its extensions
  *  were signed (an app installed before Use main profile keeps an App ID for each). */

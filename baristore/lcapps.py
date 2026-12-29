@@ -338,6 +338,9 @@ def saved():
         return None
     d["apps"] = [a for a in d["apps"] if isinstance(a, dict) and isinstance(a.get("bundle_id"), str)
                  and isinstance(a.get("folder"), str)]
+    # Old cache rows combined install receipts with handoff-only observations.
+    if not d.get("git_receipts_only"):
+        d.pop("git_keys", None)
     return d
 
 
@@ -348,7 +351,9 @@ def saved_apps():
 
 def save(lc, apps, source_receipts=None):
     d = {"lc": lc, "apps": apps, "at": int(time.time()),
-         "git_keys": matched_git_keys(lc, apps, source_receipts or {})}
+         "git_receipts_only": True,
+         "git_keys": matched_git_keys(lc, apps, source_receipts or {}),
+         "git_hints": suggested_git_keys(lc, apps)}
     state.write_private(state.path("lc-apps.json"), json.dumps(d))
     wanted = {_icon_name(a["bundle_id"]) for a in apps}
     try:
@@ -381,7 +386,7 @@ def _identity(lc, bundle_id, version):
 
 
 def remember_git_handoff(lc, info, key):
-    """Record the verified IPA, not an installation. Match it on the next device scan."""
+    """Remember where a verified IPA came from, not which variant was installed."""
     version = info.version or info.build
     if not lc or not key or not version:
         return
@@ -435,7 +440,6 @@ def matched_git_keys(lc, apps, receipts):
             bundle_id, version, key = match
             variants.setdefault(_identity(lc, bundle_id, version), set()).add(key)
 
-    handoffs = _handoffs()
     keys = {}
     for app in apps:
         version, folder = app.get("version"), app.get("folder")
@@ -443,11 +447,70 @@ def matched_git_keys(lc, apps, receipts):
             continue
         identity = _identity(lc, app["bundle_id"], version)
         choices = variants.get(identity, set())
-        if handoffs.get(identity):
-            choices = choices | {handoffs[identity]}
         if len(choices) == 1:
             keys[folder] = next(iter(choices))
     return keys
+
+
+def suggested_git_keys(lc, apps):
+    """A completed file transfer can suggest a repository, never prove a variant."""
+    handoffs = _handoffs()
+    hints = {}
+    for app in apps:
+        if not app.get("folder") or not app.get("version"):
+            continue
+        key = handoffs.get(_identity(lc, app["bundle_id"], app["version"]))
+        if isinstance(key, str) and key.startswith("git:"):
+            hints[app["folder"]] = key
+    return hints
+
+
+def _git_sources(app):
+    return {v["source_url"] for v in app.get("versions", ())
+            if v.get("git") and v.get("source_url")}
+
+
+def _suggested_update(d, app, by_key, by_git_source):
+    hint = d.get("git_hints", {}).get(app.get("folder"))
+    source = by_key.get(hint)
+    if not source:
+        return None
+    choices = {}
+    for repo in sorted(_git_sources(source)):
+        for candidate in by_git_source.get(repo, ()):
+            key = candidate["key"]
+            for index, v in enumerate(candidate.get("versions", ())):
+                if (v.get("source_url") != repo or not v.get("git")
+                        or v.get("channel", "") not in ("", "stable")
+                        or not newer(v.get("version"), app["version"])):
+                    continue
+                if key in choices and not newer(v["version"], choices[key]["to"]):
+                    continue
+                choices[key] = {"key": key, "version": index, "to": v["version"], "git": True,
+                                "offer": store.offer_id(key, v), "eligible": True,
+                                "name": v.get("asset_name") or candidate.get("name", ""),
+                                "source": v.get("source", "")}
+    if not choices:
+        return None
+    best = next(iter(choices.values()))
+    for choice in choices.values():
+        if newer(choice["to"], best["to"]):
+            best = choice
+    return {**best, "choices": list(choices.values()), "variant_unverified": True}
+
+
+def git_offer(d, catalog, folder, key, index, offer):
+    """Require the requested update to still be offered for this guest."""
+    if not d:
+        return False
+    for guest in with_updates(d, catalog)["apps"]:
+        if guest.get("folder") != folder:
+            continue
+        update = guest.get("update") or {}
+        return any(v.get("git") and v.get("eligible", True)
+                   and (v.get("key"), v.get("version"), v.get("offer")) == (key, index, offer)
+                   for v in update.get("choices", (update,)))
+    return False
 
 
 def git_key(d, app):
@@ -460,10 +523,12 @@ def with_updates(d, catalog):
     version (its index), to})."""
     if not d:
         return None
-    by_id, by_key = {}, {}
+    by_id, by_key, by_git_source = {}, {}, {}
     for c in catalog:
         by_id.setdefault(str(c.get("bundle_id", "")).casefold(), []).append(c)
         by_key[c["key"]] = c
+        for repo in _git_sources(c):
+            by_git_source.setdefault(repo, []).append(c)
     counts = Counter(a["bundle_id"].casefold() for a in d["apps"])
     apps = []
     for a in d["apps"]:
@@ -494,6 +559,8 @@ def with_updates(d, catalog):
                     best = option
         if best and len(choices) > 1 and "offer" in best:
             best["choices"] = list(choices.values())
+        if not best and not linked and counts[bid] == 1:
+            best = _suggested_update(d, a, by_key, by_git_source)
         a["update"] = best
         apps.append(a)
     return {"apps": apps, "at": d.get("at", 0)}

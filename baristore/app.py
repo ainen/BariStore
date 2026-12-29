@@ -3123,8 +3123,9 @@ class App:
         if not v.get("git"):
             raise TaskError("This version is no longer offered.")
         d, target = self.lc_git_target(folder, bundle_id)
-        before = lcapps.git_key(d, target)
-        if before != key or not lcapps.newer(v["version"], target["version"]):
+        with self.lock:
+            catalog = self.i["catalog"]
+        if not lcapps.git_offer(d, catalog, folder, key, index, expected):
             raise TaskError("This version is no longer offered.")
         path = self.fetch(v)
         self.step("Verifying the app")
@@ -3134,7 +3135,9 @@ class App:
             raise TaskError("The IPA is another app: %s." % info.id)
         self.selected(key, index, expected)
         after, fresh = self.lc_git_target(folder, bundle_id)
-        if after["lc"] != d["lc"] or lcapps.git_key(after, fresh) != before:
+        with self.lock:
+            catalog = self.i["catalog"]
+        if after["lc"] != d["lc"] or not lcapps.git_offer(after, catalog, folder, key, index, expected):
             raise TaskError("This version is no longer offered.")
         if not lcapps.newer(info.version or info.build, fresh["version"]):
             raise TaskError("This version is no longer offered.")
@@ -3192,7 +3195,7 @@ class App:
         if not host:
             try:
                 current = self.load_lc_apps(wait=False)
-                # A cancelled reinstall with the same version is indistinguishable from the existing copy.
+                # A same-version reinstall doesn't add a useful discovery hint.
                 if not any(a["bundle_id"].casefold() == info.id.casefold() and a["version"] == (info.version or info.build)
                            for a in current["apps"]):
                     host = current["lc"]

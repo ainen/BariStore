@@ -245,12 +245,22 @@ class GitSources(unittest.TestCase):
                 c.fetch = Mock(return_value=fixture(target["bundle_id"]))
                 lcapps.remember_git_handoff(data["lc"], bundle.peek(fixture(target["bundle_id"], "2.0.2")), key)
                 lcapps.remember_git_handoff(data["lc"], bundle.peek(fixture(target["bundle_id"])), other_key)
+                # A transfer followed by a manual install with the same ID/version is
+                # indistinguishable on stock LiveContainer. Neither variant is remembered as installed.
                 data["git_keys"] = lcapps.matched_git_keys(data["lc"], data["apps"], {})
-                self.assertEqual(data["git_keys"], {target["folder"]: key})
+                data["git_hints"] = lcapps.suggested_git_keys(data["lc"], data["apps"])
+                self.assertEqual(data["git_keys"], {})
+                self.assertEqual(data["git_hints"], {target["folder"]: key})
                 c.lc_git_send = Mock(return_value="sent")
                 update = lcapps.with_updates(data, catalog)["apps"][0]["update"]
-                self.assertEqual((update["key"], update["to"], update["offer"]), (key, "v2.1.0", args[2]))
-                self.assertEqual(lcapps.matched_git_keys("com.kdt.livecontainer2", data["apps"], {}), {})
+                self.assertTrue(update["variant_unverified"])
+                self.assertEqual({v["key"] for v in update["choices"]}, {key, other_key})
+                chosen = next(v for v in update["choices"] if v["key"] == key)
+                self.assertEqual((chosen["to"], chosen["offer"]), ("v2.1.0", args[2]))
+                self.assertEqual(lcapps.suggested_git_keys("com.kdt.livecontainer2", data["apps"]), {})
+                # The LiveContainer install receipt, when there is one, wins over a conflicting handoff.
+                self.assertEqual(lcapps.matched_git_keys(data["lc"], data["apps"], {"fixture": receipt}),
+                                 {target["folder"]: key})
 
                 c.fetch.return_value = fixture("com.example.other")
                 with self.assertRaisesRegex(app.TaskError, "another app"):
@@ -273,7 +283,30 @@ class GitSources(unittest.TestCase):
                 self.assertEqual(c.lc_git_update(*args), "sent")
                 c.lc_git_send.assert_called_once_with(c.fetch.return_value, key, host=data["lc"])
                 target["version"] = "2.1.0"
-                self.assertIsNone(lcapps.with_updates(data, catalog)["apps"][0]["update"])
+                self.assertIsNone(lcapps.with_updates(data, catalog[:1])["apps"][0]["update"])
+
+    def test_stock_handoff_keeps_explicit_choice_even_for_one_variant(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"BARISTORE_HOME": home}):
+            host = "com.kdt.livecontainer"
+            guest = {"bundle_id": "org.test.guest", "version": "1.0", "folder": "Guest.app"}
+            key = "git:example"
+            version = {"git": "GitHub", "channel": "", "version": "2.0",
+                       "source_url": "https://github.com/example/guest", "asset_name": "Guest.ipa"}
+            candidate = {"bundle_id": "", "key": key, "versions": [version]}
+            from types import SimpleNamespace
+            lcapps.remember_git_handoff(host, SimpleNamespace(id=guest["bundle_id"], version="1.0"), key)
+            d = lcapps.save(host, [guest])
+            self.assertEqual(d["git_keys"], {})
+            self.assertTrue(d["git_receipts_only"])
+            update = lcapps.with_updates(d, [candidate])["apps"][0]["update"]
+            self.assertTrue(update["variant_unverified"])
+            self.assertEqual([v["key"] for v in update["choices"]], [key])
+
+    def test_import_drops_legacy_unproven_cached_git_keys(self):
+        with patch.object(lcapps, "open", unittest.mock.mock_open(read_data=(
+                '{"lc":"com.kdt.livecontainer","apps":[{"bundle_id":"org.test.guest","folder":"Guest.app"}],'
+                '"git_keys":{"Guest.app":"git:not-a-receipt"}}'))):
+            self.assertEqual(lcapps.git_key(lcapps.saved(), {"folder": "Guest.app"}), "")
 
     def test_handoff_finishes_without_a_visibility_beacon(self):
         for finished_on_open in (True, False):

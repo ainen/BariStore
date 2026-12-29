@@ -83,9 +83,10 @@ function lcUpdate(b) {
     : actShown("lc_install", { key, version, offer, name });
   const list = update.choices;
   if (!list) return send(update);
-  ask({ title: t("Choose a version"), message: name, picks: list.map((v) => () => send(v)),
+  const message = update.variant_unverified ? t("LiveContainer does not report which IPA variant is installed. Choose the variant you want to install.") : name;
+  ask({ title: t("Choose a version"), message, picks: list.map((v) => () => send(v)),
     html: `<div class="signers">${list.map((v, i) => `<button class="signer" onclick="picked(${i})" ${v.eligible ? "" : "disabled"}>
-      <div class="grow"><div class="b" dir="auto">${esc(v.name)} · ${ver(v.to)}</div>
+      <div class="grow"><div class="b" dir="auto" style="overflow-wrap:anywhere">${esc(v.name)} · ${ver(v.to)}</div>
       <div class="muted small" dir="auto">${esc(v.source)}</div></div></button>`).join("")}</div>` });
 }
 /** Update: on the app's page in words, in the list a circular arrow beside JIT (owner, 1.4.3: in words it left no

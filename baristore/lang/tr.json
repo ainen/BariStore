@@ -1258,7 +1258,7 @@
  "The .dylib you added is gone: add it again.": "Eklediğiniz .dylib artık yok: yeniden ekleyin.",
  "Add to Sources": "Kaynaklara Ekle",
  "Create token": "Belirteç oluştur",
- "Git Sources": "Git Kaynakları",
+ "Git Access Tokens": "Git erişim belirteçleri",
  "Git token storage is unavailable.": "Git belirteci depolama kullanılamıyor.",
  "Could not find a single matching copy in LiveContainer.": "LiveContainer’da eşleşen tek bir kopya bulunamadı.",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "Bir AltStore kaynağı veya herkese açık GitHub ya da GitLab depo URL’si yapıştırın.",

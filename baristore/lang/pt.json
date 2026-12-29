@@ -1258,7 +1258,7 @@
  "The .dylib you added is gone: add it again.": "O .dylib que você adicionou não existe mais: adicione-o de novo.",
  "Add to Sources": "Adicionar às fontes",
  "Create token": "Criar token",
- "Git Sources": "Fontes Git",
+ "Git Access Tokens": "Tokens de acesso do Git",
  "Git token storage is unavailable.": "O armazenamento de tokens Git não está disponível.",
  "Could not find a single matching copy in LiveContainer.": "Não foi encontrada uma única cópia correspondente no LiveContainer.",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "Cole uma fonte do AltStore ou a URL de um repositório público do GitHub ou GitLab.",

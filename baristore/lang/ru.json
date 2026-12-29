@@ -1300,7 +1300,7 @@
  "The .dylib you added is gone: add it again.": "Добавленного файла .dylib больше нет: добавьте его снова.",
  "Add to Sources": "Добавить в источники",
  "Create token": "Создать токен",
- "Git Sources": "Источники Git",
+ "Git Access Tokens": "Токены доступа Git",
  "Git token storage is unavailable.": "Хранилище токенов Git недоступно.",
  "Could not find a single matching copy in LiveContainer.": "Не удалось найти единственную подходящую копию в LiveContainer.",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "Вставьте источник AltStore или URL публичного репозитория GitHub или GitLab.",

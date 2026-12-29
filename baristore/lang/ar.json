@@ -1302,7 +1302,7 @@
  "The .dylib you added is gone: add it again.": "ملف ‎.dylib الذي أضفته لم يعد موجودًا: أضفه مجددًا.",
  "Add to Sources": "إضافة إلى المصادر",
  "Create token": "إنشاء رمز وصول",
- "Git Sources": "مصادر Git",
+ "Git Access Tokens": "رموز وصول Git",
  "Git token storage is unavailable.": "تخزين رموز وصول Git غير متاح.",
  "Could not find a single matching copy in LiveContainer.": "تعذّر تحديد نسخة واحدة مطابقة في LiveContainer.",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "ألصق مصدر AltStore أو رابط مستودع عام على GitHub أو GitLab.",

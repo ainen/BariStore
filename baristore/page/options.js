@@ -59,7 +59,7 @@ async function changeGitToken(p, action, args) {
   p.git = r;
   if (cur() === p) render();
 }
-VIEWS.git_tokens = (p) => pageHtml(t("Git Sources"), foot(t("Use an optional token for higher API limits. Tokens are kept in Keychain."))
+VIEWS.git_tokens = (p) => pageHtml(t("Git Access Tokens"), foot(t("Use an optional token for higher API limits. Tokens are kept in Keychain."))
   + (!p.git ? foot(t("Loading…")) : !p.git.available ? foot(t("Git token storage is unavailable."))
     : GIT_TOKEN_PROVIDERS.map(([provider, url, instructions], i) =>
       lab(esc(provider)) + `<div class="card"><div class="li"><span class="grow">${esc(tr(instructions))}</span></div>
@@ -90,7 +90,7 @@ VIEWS.home_options = () => {
     <div class="card ics" style="margin-top:14px">${navRow("push({kind:'donate'})", sq("heart", COLOURS.pink), t("Support BariStore"))}</div>
     <div class="card ics" style="margin-top:22px">
       ${navRow("push({kind:'sources'})", sq("layers", COLOURS.yellow), t("Sources"), C.sources.filter((s) => !s.off).length)}
-      ${navRow("push({kind:'git_tokens'})", sq("branch", COLOURS.teal), t("Git Sources"))}
+      ${navRow("push({kind:'git_tokens'})", sq("branch", COLOURS.teal), t("Git Access Tokens"))}
       ${navRow("push({kind:'modules'})", sq("puzzle", COLOURS.indigo), t("Modules"), activeModules().length || "")}
       ${navRow("push({kind:'pairing'})", sq("link", COLOURS.green), t("Pairing"), st.paired ? esc(st.device_name || t("Paired")) : t("Not paired"))}
       ${navRow("push({kind:'enterprises'})", sq("cert", COLOURS.purple), t("Added certificates"), st.enterprise.length || "")}

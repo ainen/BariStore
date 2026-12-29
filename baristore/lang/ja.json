@@ -1195,7 +1195,7 @@
  "The .dylib you added is gone: add it again.": "追加した.dylibがなくなっています。もう一度追加してください。",
  "Add to Sources": "ソースに追加",
  "Create token": "トークンを作成",
- "Git Sources": "Gitソース",
+ "Git Access Tokens": "Gitアクセストークン",
  "Git token storage is unavailable.": "Gitトークンを保存できません。",
  "Could not find a single matching copy in LiveContainer.": "LiveContainer 内で一致するコピーを一つに特定できませんでした。",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "AltStoreソースまたは公開GitHub・GitLabリポジトリのURLを貼り付けてください。",

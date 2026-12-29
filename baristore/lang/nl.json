@@ -1258,7 +1258,7 @@
  "The .dylib you added is gone: add it again.": "De toegevoegde .dylib is weg: voeg hem opnieuw toe.",
  "Add to Sources": "Voeg toe aan bronnen",
  "Create token": "Maak token aan",
- "Git Sources": "Git-bronnen",
+ "Git Access Tokens": "Git-toegangstokens",
  "Git token storage is unavailable.": "Git-tokenopslag is niet beschikbaar.",
  "Could not find a single matching copy in LiveContainer.": "Er kon geen unieke overeenkomende kopie in LiveContainer worden gevonden.",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "Plak een AltStore-bron of de URL van een openbare GitHub- of GitLab-repository.",

@@ -1195,7 +1195,7 @@
  "The .dylib you added is gone: add it again.": "你添加的 .dylib 已不存在：請重新添加。",
  "Add to Sources": "加入來源",
  "Create token": "建立權杖",
- "Git Sources": "Git 來源",
+ "Git Access Tokens": "Git 存取權杖",
  "Git token storage is unavailable.": "無法儲存 Git 權杖。",
  "Could not find a single matching copy in LiveContainer.": "無法在 LiveContainer 中找到唯一符合的副本。",
  "Paste an AltStore source or a public GitHub or GitLab repository URL.": "貼上 AltStore 來源或公開的 GitHub 或 GitLab 儲存庫網址。",

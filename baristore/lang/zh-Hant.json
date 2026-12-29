@@ -1,4 +1,5 @@
 {
+ "Choose an IPA or source for this update. LiveContainer may not know which IPA variant is installed.": "請選擇用於此更新的 IPA 檔案或來源。LiveContainer 可能無法判斷目前安裝的是哪個 IPA 變體。",
  "Also on this device": "此裝置上的其他 App",
  "Reinstall with the same App ID to register in BariStore.": "請使用相同的 App ID 重新安裝，以便在 BariStore 中登記。",
  "Sign in again": "重新登入",

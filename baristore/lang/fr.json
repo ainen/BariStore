@@ -1,4 +1,5 @@
 {
+ "Choose an IPA or source for this update. LiveContainer may not know which IPA variant is installed.": "Choisissez un fichier IPA ou une source pour cette mise à jour. LiveContainer peut ne pas savoir quelle variante de l’IPA est installée.",
  "Also on this device": "Également sur cet appareil",
  "Reinstall with the same App ID to register in BariStore.": "Réinstallez l’app avec le même App ID pour l’enregistrer dans BariStore.",
  "Sign in again": "Se reconnecter",
